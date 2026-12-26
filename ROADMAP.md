@@ -7,8 +7,8 @@ A simple app to convert, cut and merge video and audio. Fixes in between raise t
 | 0.0.1 | Convert to MP4, MKV, WebM, MP3, M4A, WAV and FLAC | Done |
 | 0.1.0 | The app's identity: scissors icon, orange color, icon in the window and the installer | Done |
 | 0.2.0 | Quality and size: High, Normal or Small; picture size (1080p, 720p...); sound quality; "make it fit in ... MB" | Done |
-| 0.3.0 | Cut: watch the video, mark the start and end, save the part. Fast without quality loss, or exact | Next |
-| 0.4.0 | Merge: put several files in order and join them into one | Planned |
+| 0.3.0 | Cut: watch the video, mark the start and end, save the part. Fast without quality loss, or exact | Done |
+| 0.4.0 | Merge: put several files in order and join them into one | Next |
 | 0.5.0 | Picture fixes: rotate, flip, crop, change the speed | Planned |
 | 0.6.0 | Sound: volume, make loudness even, remove the sound, replace it or add music | Planned |
 | 0.7.0 | Subtitles: add a subtitle file to a video, burn it into the picture, or save it out | Planned |

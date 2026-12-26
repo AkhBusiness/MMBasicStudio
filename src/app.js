@@ -23,13 +23,16 @@ const megabytes = (bytes) => (bytes < 1e6 ? Math.ceil(bytes / 1e4) / 100 : Math.
 
 // ---- What to make ----
 
-const CHOICES = ['format', 'quality', 'height', 'sound']
+const CHOICES = ['format', 'quality', 'height', 'sound', 'cutting']
 const isVideo = () => ['mp4', 'mkv', 'webm'].includes($('format').value)
 const isExact = () => ['wav', 'flac'].includes($('format').value)
 
+// Arabic digits work too.
+const plainNumber = (text) => text.trim().replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[,٫]/, '.')
+
 // The size limit as a number, null when there is none, or NaN when it makes no sense.
 function limit() {
-  const text = $('fit').value.trim().replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[,٫]/, '.')
+  const text = plainNumber($('fit').value)
   if (!text || isExact()) return null
   return /^\d*\.?\d+$/.test(text) && Number(text) > 0 ? Number(text) : NaN
 }
@@ -62,7 +65,7 @@ const dot = () => (language === 'ar' ? ' \u200f· ' : ' · ')
 
 // States: ready, waiting, active, done, failed, cancelled
 const BUTTONS = {
-  ready: [['Remove', remove]],
+  ready: [['Cut', (file) => openCut(file.path)], ['Remove', remove]],
   waiting: [['Remove', remove]],
   active: [['Cancel', cancel]],
   done: [['Show in folder', show], ['Remove', remove]],
@@ -74,35 +77,53 @@ function add(paths) {
   say('')
   for (const path of paths) {
     // A file that is still to be converted is not added twice.
-    if (files.some((f) => f.path === path && ['ready', 'waiting', 'active'].includes(f.state))) continue
-    const make = (tag, className) => Object.assign(document.createElement(tag), { className })
-    const file = { path, row: make('li', 'item'), label: make('span', 'name'), status: make('span', 'state muted'), actions: make('div', 'actions'), bar: make('progress', '') }
-    file.label.dir = 'auto'
-    file.label.textContent = path.split(/[\\/]/).pop()
-    file.label.title = path
-    file.bar.max = 100
-    file.row.append(file.label, file.status, file.actions, file.bar)
-    files.push(file)
-    $('items').append(file.row)
-    setState(file, 'ready')
+    if (files.some((f) => f.path === path && !f.part && ['ready', 'waiting', 'active'].includes(f.state))) continue
+    setState(newFile(path), 'ready')
   }
 }
 
+function newFile(path) {
+  const make = (tag, className) => Object.assign(document.createElement(tag), { className })
+  const file = { path, row: make('li', 'item'), label: make('span', 'name'), status: make('span', 'state muted'), actions: make('div', 'actions'), bar: make('progress', '') }
+  file.label.dir = 'auto'
+  file.label.textContent = path.split(/[\\/]/).pop()
+  file.label.title = path
+  file.bar.max = 100
+  file.row.append(file.label, file.status, file.actions, file.bar)
+  files.push(file)
+  $('items').append(file.row)
+  return file
+}
+
+function addPart(path, part) {
+  const file = newFile(path)
+  file.part = part
+  setState(file, 'waiting')
+  file.row.scrollIntoView({ block: 'nearest' })
+  work()
+}
+
 function describe(file) {
+  if (!file.part) return describeState(file)
+  // The marks keep "from - to" in this order in Arabic.
+  return `\u2066${clock(file.part.start)} – ${clock(file.part.end)}\u2069${dot()}${describeState(file)}`
+}
+
+function describeState(file) {
   const format = file.wanted && nameOf(file.wanted.format)
   switch (file.state) {
     case 'ready': return t('Ready')
-    case 'waiting': return `${t('Waiting')}${dot()}${format}`
+    case 'waiting': return [t('Waiting'), format].filter(Boolean).join(dot())
     case 'active': {
       const p = file.progress
       if (!p) return t('Starting...')
       return [
-        p.again ? t('Making it smaller') : t('Converting to {format}', { format }),
+        p.again ? t('Making it smaller') : file.part ? t('Cutting') : t('Converting to {format}', { format }),
         p.percent !== null && `${Math.floor(p.percent)}%`,
         p.eta !== null && t('{time} left', { time: clock(p.eta) })
       ].filter(Boolean).join(dot())
     }
-    case 'done': return `${t('Saved as {format}', { format })}${dot()}${t('{size} MB', { size: megabytes(file.bytes) })}`
+    case 'done': return `${file.part ? t('Saved') : t('Saved as {format}', { format })}${dot()}${t('{size} MB', { size: megabytes(file.bytes) })}`
     case 'failed': return t(file.error)
     case 'cancelled': return t('Cancelled')
   }
@@ -151,9 +172,11 @@ function cancel(file) {
   window.api.cancel()
 }
 function retry(file) {
-  const now = wanted()
-  if (!now) return
-  file.wanted = now
+  if (!file.part) {
+    const now = wanted()
+    if (!now) return
+    file.wanted = now
+  }
   setState(file, 'waiting')
   work()
 }
@@ -172,7 +195,7 @@ async function work() {
     setState(file, 'active')
     // The save folder may have been deleted or unplugged. The app then uses Videos, so show that.
     showFolder(await window.api.folder())
-    const r = file.stop ? { cancelled: true } : await window.api.convert(file.path, file.wanted)
+    const r = file.stop ? { cancelled: true } : await (file.part ? window.api.cut(file.path, file.part) : window.api.convert(file.path, file.wanted))
     file.stop = false
     if (r.cancelled) setState(file, 'cancelled')
     else if (r.error) {
@@ -217,7 +240,7 @@ $('addBtn').addEventListener('click', async () => {
   if (r.error) say(r.error)
   else if (r.value.length) add(r.value)
 })
-window.api.onDrag((over) => $('drop').classList.toggle('over', over), add)
+window.api.onDrag((over) => $('drop').classList.toggle('over', over), (paths) => { if (!$('home').hidden) add(paths) })
 
 // ---- The bottom bar and the choices that are kept ----
 
@@ -236,6 +259,7 @@ function setLanguage(code) {
   translatePage()
   $('message').textContent = t(message)
   showChoices()
+  showCut()
   files.forEach(showFile)
 }
 async function keep(key, value) {
@@ -246,7 +270,7 @@ $('language').addEventListener('change', () => {
   setLanguage($('language').value)
   keep('language', language)
 })
-for (const key of CHOICES) $(key).addEventListener('change', () => { showChoices(); keep(key, $(key).value) })
+for (const key of CHOICES) $(key).addEventListener('change', () => { showChoices(); showCut(); keep(key, $(key).value) })
 $('fit').addEventListener('input', showChoices)
 
 async function start() {
@@ -256,4 +280,5 @@ async function start() {
   setLanguage(known ?? (navigator.language.startsWith('ar') ? 'ar' : 'en'))
   showFolder(await window.api.folder())
 }
-start()
+// cut.js has to be there first.
+addEventListener('DOMContentLoaded', start)

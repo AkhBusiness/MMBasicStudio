@@ -30,6 +30,32 @@ const ARABIC = {
   'Show in folder': 'عرض في المجلد',
   'Takes it off this list. Your files stay where they are.': 'إزالة من هذه القائمة فقط، وتبقى ملفاتك في مكانها.',
 
+  'Cut': 'قص',
+  'Back': 'رجوع',
+  'Position': 'الموضع',
+  'Play': 'تشغيل',
+  'Pause': 'إيقاف مؤقت',
+  'Play the part': 'تشغيل المقطع',
+  'Start': 'البداية',
+  'End': 'النهاية',
+  'Start here': 'ابدأ هنا',
+  'End here': 'انتهِ هنا',
+  'How to cut': 'طريقة القص',
+  'Fast, same quality': 'سريع، بالجودة نفسها',
+  'Exact': 'دقيق',
+  'The part may begin a few seconds before the start you marked.': 'قد يبدأ المقطع قبل البداية التي حددتها ببضع ثوانٍ.',
+  'Begins and ends where you marked. Takes longer, and the quality drops very slightly.': 'يبدأ وينتهي حيث حددت. يستغرق وقتًا أطول، وتنخفض الجودة قليلًا جدًا.',
+  'Save the part': 'حفظ المقطع',
+  'Length: {time}': 'المدة: {time}',
+  'This video cannot be played here, so you see still pictures. Move the slider to look through it.': 'لا يمكن تشغيل هذا الفيديو هنا، لذا تظهر صور ثابتة. حرّك المؤشر لتصفحه.',
+  'This file cannot be played here. Type the start and the end.': 'لا يمكن تشغيل هذا الملف هنا. اكتب البداية والنهاية.',
+  'Type a time such as 1:25.': 'اكتب وقتًا مثل 1:25.',
+  'The end must be after the start.': 'يجب أن تكون النهاية بعد البداية.',
+  'This file does not say how long it is, so it cannot be cut.': 'مدة هذا الملف غير معروفة، فلا يمكن قصه.',
+  'There is no picture here.': 'لا توجد صورة هنا.',
+  'Cutting': 'جارٍ القص',
+  'Saved': 'تم الحفظ',
+
   'Ready': 'جاهز',
   'Waiting': 'في الانتظار',
   'Starting...': 'جارٍ البدء...',
@@ -70,4 +96,5 @@ function translatePage() {
   for (const el of document.querySelectorAll('[data-t]')) el.textContent = t((el.dataset.t ||= el.textContent))
   for (const el of document.querySelectorAll('[data-t-label]')) el.label = t(el.dataset.tLabel)
   for (const el of document.querySelectorAll('[data-t-placeholder]')) el.placeholder = t(el.dataset.tPlaceholder)
+  for (const el of document.querySelectorAll('[data-t-aria]')) el.ariaLabel = t(el.dataset.tAria)
 }

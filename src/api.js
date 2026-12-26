@@ -9,6 +9,10 @@ const call = (name, args) => invoke(name, args).then(
 window.api = {
   chooseFiles: () => call('choose_files'),
   convert: (file, wanted) => call('convert', { file, wanted }),
+  cut: (file, part) => call('cut', { file, part }),
+  details: (file) => call('details', { file }),
+  still: (file, at) => call('still', { file, at }),
+  playable: (file) => window.__TAURI__.core.convertFileSrc(file),
   cancel: () => call('cancel'),
   folder: () => call('folder'),
   chooseFolder: () => call('choose_folder'),

@@ -2,11 +2,11 @@
 
 mod convert;
 
-use convert::{Converter, Failure, Wanted};
+use convert::{Converter, Details, Failure, Part, Progress, Wanted};
 use pmm_common::settings::Settings;
 use serde::Serialize;
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{ipc::Response, AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -48,13 +48,40 @@ fn choose_files(window: tauri::WebviewWindow) -> Vec<PathBuf> {
 #[tauri::command(async)]
 fn convert(file: PathBuf, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
     let folder = save_folder(&app, &shared);
-    let made = shared.converter.convert(&file, &wanted, &folder, |p| {
+    keep(shared.converter.convert(&file, &wanted, &folder, tell(&app))?, &shared)
+}
+
+#[tauri::command(async)]
+fn cut(file: PathBuf, part: Part, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
+    let folder = save_folder(&app, &shared);
+    keep(shared.converter.cut(&file, &part, &folder, tell(&app))?, &shared)
+}
+
+fn tell(app: &AppHandle) -> impl FnMut(Progress) + '_ {
+    |p| {
         let _ = app.emit("progress", p);
-    })?;
+    }
+}
+
+fn keep(made: PathBuf, shared: &Shared) -> Result<Saved, Failure> {
     let bytes = made.metadata().map_or(0, |m| m.len());
     let mut saved = shared.saved.lock().unwrap();
     saved.push(made);
     Ok(Saved { id: saved.len() - 1, bytes })
+}
+
+/// Looks at a file for the cut screen, and lets the page play it.
+#[tauri::command(async)]
+fn details(file: PathBuf, app: AppHandle, shared: State<Shared>) -> Result<Details, Failure> {
+    let details = shared.converter.details(&file)?;
+    // If this fails, the page shows still pictures instead.
+    let _ = app.asset_protocol_scope().allow_file(&file);
+    Ok(details)
+}
+
+#[tauri::command(async)]
+fn still(file: PathBuf, at: f64, shared: State<Shared>) -> Result<Response, Failure> {
+    shared.converter.still(&file, at).map(Response::new)
 }
 
 #[tauri::command(async)]
@@ -95,7 +122,7 @@ fn show_file(id: usize, app: AppHandle, shared: State<Shared>) -> Result<(), Fai
 }
 
 /// What the page may keep in the settings file.
-const CHOICES: [&str; 5] = ["language", "format", "quality", "height", "sound"];
+const CHOICES: [&str; 6] = ["language", "format", "quality", "height", "sound", "cutting"];
 
 #[tauri::command]
 fn settings(shared: State<Shared>) -> HashMap<&'static str, String> {
@@ -121,7 +148,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            choose_files, convert, cancel, folder, choose_folder, open_folder, show_file, settings, set_setting
+            choose_files, convert, cut, details, still, cancel, folder, choose_folder, open_folder, show_file, settings, set_setting
         ])
         .on_window_event(|window, event| {
             // Do not leave a conversion running after the window is gone.

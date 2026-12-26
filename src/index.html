@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<main>
+<main id="home">
   <header class="row between">
     <h1 class="row"><img src="common/icon.svg" alt="" width="32" height="32">MMBasicStudio</h1>
     <select id="language" aria-label="Language / اللغة"><option value="ar">العربية</option><option value="en">English</option></select>
@@ -82,6 +82,53 @@
     <ul id="items"></ul>
   </section>
 </main>
+
+<main id="cut" hidden>
+  <div class="row">
+    <button id="backBtn" type="button" data-t>Back</button>
+    <h2 id="cutName" class="name" dir="auto"></h2>
+  </div>
+  <div id="screen">
+    <video id="player" preload="auto"></video>
+    <img id="still" alt="" hidden>
+  </div>
+  <p id="cutNote" class="muted" hidden></p>
+  <!-- Time runs from left to right in Arabic too, as in every player. -->
+  <div id="line" dir="ltr">
+    <div id="track"><div id="marked"></div></div>
+    <input id="seek" type="range" min="0" step="0.05" data-t-aria="Position">
+  </div>
+  <div class="row between">
+    <div class="row">
+      <button id="playBtn" type="button" data-t>Play</button>
+      <button id="playPartBtn" type="button" data-t>Play the part</button>
+    </div>
+    <span id="now" class="muted" dir="ltr"></span>
+  </div>
+  <div id="marks">
+    <div>
+      <label for="from" data-t>Start</label>
+      <div class="row"><input id="from" type="text" dir="ltr" autocomplete="off"><button id="fromBtn" type="button" data-t>Start here</button></div>
+    </div>
+    <div>
+      <label for="to" data-t>End</label>
+      <div class="row"><input id="to" type="text" dir="ltr" autocomplete="off"><button id="toBtn" type="button" data-t>End here</button></div>
+    </div>
+  </div>
+  <div id="cuttingRow">
+    <label for="cutting" data-t>How to cut</label>
+    <div class="row"><select id="cutting">
+      <option value="fast" data-t selected>Fast, same quality</option>
+      <option value="exact" data-t>Exact</option>
+    </select></div>
+    <p id="cutHint" class="muted"></p>
+  </div>
+  <div class="row">
+    <button id="saveBtn" type="button" class="primary" data-t>Save the part</button>
+    <span id="length" class="muted"></span>
+  </div>
+  <p id="cutMessage" class="error" role="status" hidden></p>
+</main>
 <footer>
   <span class="muted" data-t>Saving to</span> <span id="folder" dir="ltr"></span>
   <button id="openBtn" data-t>Open folder</button>
@@ -90,5 +137,6 @@
 <script src="api.js"></script>
 <script src="strings.js"></script>
 <script src="app.js"></script>
+<script src="cut.js"></script>
 </body>
 </html>

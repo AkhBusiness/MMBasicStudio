@@ -1,6 +1,6 @@
 [package]
 name = "mmbasicstudio"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 publish = false
 
@@ -11,7 +11,7 @@ tauri-build = { version = "2", features = [] }
 pmm-common = { path = "../common/rust" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 

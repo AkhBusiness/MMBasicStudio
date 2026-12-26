@@ -1,7 +1,7 @@
 {
   "name": "mmbasicstudio",
-  "version": "0.2.0",
-  "description": "Convert video and audio files, on Windows",
+  "version": "0.3.0",
+  "description": "Convert and cut video and audio files, on Windows",
   "private": true,
   "scripts": {
     "setup": "node common/scripts/fetch-tools.mjs vendor ffmpeg",

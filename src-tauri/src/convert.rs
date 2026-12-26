@@ -105,8 +105,16 @@ struct Stream {
 
 struct Media {
     duration: f64,
+    /// Some files, such as TV recordings, do not start counting at 0.
+    start: f64,
     bitrate: f64,
     streams: Vec<Stream>,
+}
+
+impl Media {
+    fn has_video(&self) -> bool {
+        self.streams.iter().any(|s| s.kind == "video" && !s.cover)
+    }
 }
 
 /// ffprobe writes some numbers as text.
@@ -135,7 +143,7 @@ fn parse(json: &str) -> Media {
             cover: number(&s["disposition"]["attached_pic"]) == 1.0,
         }
     });
-    Media { duration: number(&all["format"]["duration"]), bitrate: number(&all["format"]["bit_rate"]), streams: streams.collect() }
+    Media { duration: number(&all["format"]["duration"]), start: number(&all["format"]["start_time"]), bitrate: number(&all["format"]["bit_rate"]), streams: streams.collect() }
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -156,6 +164,22 @@ pub struct Wanted {
     pub sound: Level,
     /// The most the new file may take, in MB.
     pub fit: Option<f64>,
+}
+
+/// The part of a file to save, in seconds.
+#[derive(Deserialize, Clone, Copy, Debug)]
+pub struct Part {
+    pub start: f64,
+    pub end: f64,
+    /// Starts exactly where it was marked, which needs encoding again.
+    pub exact: bool,
+}
+
+/// What the page needs to know before cutting a file.
+#[derive(Serialize, Debug)]
+pub struct Details {
+    duration: f64,
+    video: bool,
 }
 
 /// A bitrate that looks good in H.264 for this many pixels.
@@ -337,6 +361,37 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
     Ok(args)
 }
 
+/// Everything worth keeping, copied into a file of the same kind.
+fn copy_plan(media: &Media, extension: &str) -> Vec<String> {
+    let video = media.has_video();
+    let mut args: Vec<String> = vec![];
+    for s in &media.streams {
+        let wanted = match s.kind.as_str() {
+            "video" if s.cover => !video && matches!(extension, "mp3" | "m4a" | "m4b" | "flac"),
+            "video" | "audio" | "subtitle" => true,
+            // Fonts for the subtitles.
+            "attachment" => extension == "mkv",
+            _ => false,
+        };
+        if wanted {
+            args.extend(["-map".into(), format!("0:{}", s.index)]);
+        }
+    }
+    args.extend(["-c", "copy"].map(Into::into));
+    if video {
+        // Some kinds of files can only be entered well before the right place. This leaves that part out.
+        args.extend(["-copypriorss", "0"].map(Into::into));
+    }
+    if extension == "flac" {
+        // A copied FLAC would still claim the old length. Encoding FLAC again loses nothing.
+        args.extend(["-c:a", "flac"].map(Into::into));
+    }
+    if matches!(extension, "mp4" | "m4v" | "mov" | "m4a" | "m4b") {
+        args.extend(["-movflags", "+faststart"].map(Into::into));
+    }
+    args
+}
+
 /// Reads one line of what ffmpeg says while it works.
 #[derive(Default)]
 struct Meter {
@@ -378,20 +433,29 @@ fn free_name(folder: &Path, stem: &str, extension: &str) -> PathBuf {
 pub struct Converter {
     tools: PathBuf,
     job: Job,
+    /// For the cut screen, which can be used while something is being converted.
+    preview: Mutex<Job>,
     /// The unfinished file, while there is one.
     part: Mutex<Option<PathBuf>>,
 }
 
 impl Converter {
     pub fn new(tools: PathBuf) -> Self {
-        Self { tools, job: Job::default(), part: Mutex::default() }
+        Self { tools, job: Job::default(), preview: Mutex::default(), part: Mutex::default() }
     }
 
     fn look(&self, file: &Path) -> Result<Media, Failure> {
+        self.look_with(&self.job, file)
+    }
+
+    fn look_with(&self, job: &Job, file: &Path) -> Result<Media, Failure> {
+        if !file.is_file() {
+            return Err(Failure::new("The file was deleted or moved."));
+        }
         let mut args: Vec<OsString> = ["-v", "error", "-show_streams", "-show_format", "-of", "json"].map(Into::into).into();
         args.push(file.into());
         let mut json = String::new();
-        self.job.run(&self.tools.join("ffprobe.exe"), &args, |line| json.push_str(line)).map_err(|e| match e {
+        job.run(&self.tools.join("ffprobe.exe"), &args, |line| json.push_str(line)).map_err(|e| match e {
             JobError::Failed(_) => Failure::new("This is not a video or audio file, or it is damaged."),
             e => e.into(),
         })?;
@@ -399,16 +463,17 @@ impl Converter {
     }
 
     pub fn convert(&self, file: &Path, wanted: &Wanted, folder: &Path, on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
-        if !file.is_file() {
-            return Err(Failure::new("The file was deleted or moved."));
-        }
         let media = self.look(file)?;
-        let extension = wanted.format.extension();
+        let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+        self.save(folder, &stem, wanted.format.extension(), |part| self.make(file, &media, wanted, None, part, on_progress))
+    }
+
+    /// Lets `make` write an unfinished file, and gives it its real name when that worked.
+    fn save(&self, folder: &Path, stem: &str, extension: &str, make: impl FnOnce(&Path) -> Result<(), Failure>) -> Result<PathBuf, Failure> {
         let part = folder.join(format!("MMBasicStudio unfinished {}.{extension}", std::process::id()));
         *self.part.lock().unwrap() = Some(part.clone());
-        let result = self.make(file, &media, wanted, &part, on_progress).and_then(|()| {
-            let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-            let finished = free_name(folder, &stem, extension);
+        let result = make(&part).and_then(|()| {
+            let finished = free_name(folder, stem, extension);
             fs::rename(&part, &finished).map_err(|_| Failure::new("MMBasicStudio may not read this file or save in this folder."))?;
             Ok(finished)
         });
@@ -416,26 +481,125 @@ impl Converter {
         result
     }
 
-    fn make(&self, file: &Path, media: &Media, wanted: &Wanted, part: &Path, mut on_progress: impl FnMut(Progress)) -> Result<(), Failure> {
+    pub fn details(&self, file: &Path) -> Result<Details, Failure> {
+        let media = self.look_with(&self.preview.lock().unwrap(), file)?;
+        if media.duration <= 0.0 {
+            return Err(Failure::new("This file does not say how long it is, so it cannot be cut."));
+        }
+        if !media.streams.iter().any(|s| s.kind == "audio" || (s.kind == "video" && !s.cover)) {
+            return Err(Failure::new("This is not a video or audio file, or it is damaged."));
+        }
+        Ok(Details { duration: media.duration, video: media.has_video() })
+    }
+
+    /// One picture of the video as a JPEG, for videos that the page cannot play.
+    pub fn still(&self, file: &Path, at: f64) -> Result<Vec<u8>, Failure> {
+        let job = self.preview.lock().unwrap();
+        let picture = std::env::temp_dir().join(format!("MMBasicStudio picture {}.jpg", std::process::id()));
+        let mut args: Vec<OsString> = ["-v", "error", "-nostdin", "-y", "-ss"].map(Into::into).into();
+        args.extend([format!("{at:.3}").into(), "-i".into(), file.into()]);
+        args.extend("-map 0:V:0 -frames:v 1 -vf scale=iw*sar:ih,scale=-2:min(480\\,ih) -q:v 4 -f image2 -update 1".split(' ').map(Into::into));
+        args.push(picture.clone().into());
+        let run = job.run(&self.tools.join("ffmpeg.exe"), &args, |_| {});
+        let bytes = fs::read(&picture);
+        let _ = fs::remove_file(&picture);
+        run?;
+        bytes.map_err(|_| Failure::new("There is no picture here."))
+    }
+
+    /// Where a copied part can begin: the last full picture at or before `start`. The pictures after
+    /// it only say what changed, so they are useless without it.
+    fn full_picture(&self, file: &Path, media: &Media, start: f64) -> Result<f64, Failure> {
+        let at = start + media.start;
+        let mut args: Vec<OsString> = ["-v", "error", "-select_streams", "V:0", "-show_entries", "packet=pts_time,dts_time,flags", "-of", "json", "-read_intervals"].map(Into::into).into();
+        args.extend([format!("{:.3}%{:.3}", (at - 12.0).max(media.start), at + 0.5).into(), file.into()]);
+        let mut json = String::new();
+        self.job.run(&self.tools.join("ffprobe.exe"), &args, |line| json.push_str(line))?;
+        let all: Value = serde_json::from_str(&json).unwrap_or_default();
+        let full = all["packets"].as_array().into_iter().flatten().filter(|p| p["flags"].as_str().is_some_and(|f| f.starts_with('K')));
+        let times = full.map(|p| number(if p["pts_time"].is_null() { &p["dts_time"] } else { &p["pts_time"] }) - media.start);
+        Ok(times.filter(|t| *t <= start + 0.001).fold(0.0, f64::max))
+    }
+
+    /// Saves a part of a file in the file's own format.
+    pub fn cut(&self, file: &Path, part: &Part, folder: &Path, mut on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
+        let media = self.look(file)?;
+        let end = if media.duration > 0.0 { part.end.min(media.duration) } else { part.end };
+        let start = part.start.max(0.0);
+        // Written this way round so that NaN is refused too.
+        if !(end - start > 0.0) {
+            return Err(Failure::new("The end must be after the start."));
+        }
+        let extension = file.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+        let stem = format!("{} cut", file.file_stem().unwrap_or_default().to_string_lossy());
+        let video = media.has_video();
+
+        if part.exact && video {
+            let format = match extension.as_str() {
+                "mkv" => Mkv,
+                "webm" => Webm,
+                _ => Mp4,
+            };
+            let wanted = Wanted { format, quality: Level::High, height: None, sound: Level::High, fit: None };
+            // Enter the file a little before the full picture that the start depends on. TV recordings
+            // would otherwise begin at the next full picture.
+            let enter = (self.full_picture(file, &media, start)? - 1.0).max(0.0);
+            let media = Media { duration: end - start, ..media };
+            return self.save(folder, &stem, format.extension(), |to| self.make(file, &media, &wanted, Some((enter, start - enter)), to, on_progress));
+        }
+
+        let start = if video { self.full_picture(file, &media, start)? } else { start };
+        // Matroska holds nearly everything, for kinds of files that cannot be written.
+        let fallback = if video { "mkv" } else { "mka" };
+        let mut copy = |extension: &str| {
+            self.save(folder, &stem, extension, |to| {
+                // A hair earlier, so that rounding does not leave out the full picture itself.
+                let from = (start - 0.002).max(0.0);
+                self.run(file, Some((from, Some(end - from))), &copy_plan(&media, extension), to, end - start, &mut on_progress)
+            })
+        };
+        match copy(&extension) {
+            Err(e) if extension != fallback && !e.cancelled && e.error != "The disk is full." => copy(fallback),
+            result => result,
+        }
+    }
+
+    /// Runs ffmpeg once. `cut` is where to enter the file and how much to read.
+    fn run(&self, file: &Path, cut: Option<(f64, Option<f64>)>, args: &[String], to: &Path, duration: f64, mut on_progress: impl FnMut(Progress)) -> Result<(), Failure> {
+        let mut all: Vec<OsString> = ["-v", "error", "-nostdin", "-y", "-progress", "pipe:1"].map(Into::into).into();
+        if let Some((start, length)) = cut {
+            all.extend(["-fflags".into(), "+genpts".into(), "-ss".into(), format!("{start:.3}").into()]);
+            if let Some(length) = length {
+                all.extend(["-t".into(), format!("{length:.3}").into()]);
+            }
+        }
+        all.extend(["-i".into(), file.into()]);
+        all.extend(args.iter().map(Into::into));
+        all.push(to.into());
+        let mut meter = Meter::default();
+        self.job.run(&self.tools.join("ffmpeg.exe"), &all, |line| {
+            if let Some(p) = meter.read(line, duration) {
+                on_progress(p);
+            }
+        })?;
+        Ok(())
+    }
+
+    /// `from` is where to enter the file and how much to leave out after that. What follows is as long as `media` says.
+    fn make(&self, file: &Path, media: &Media, wanted: &Wanted, from: Option<(f64, f64)>, part: &Path, mut on_progress: impl FnMut(Progress)) -> Result<(), Failure> {
         let size = |f: &Path| f.metadata().map_or(0.0, |m| m.len() as f64);
         let limit = wanted.fit.filter(|_| !matches!(wanted.format, Wav | Flac)).map(|mb| mb * 1e6);
         let mut budget = limit.map(|bytes| Budget { bytes, shrink: 1.0 });
         // Copying keeps the size, so with a limit it only helps when the file is small enough already.
-        let mut copy = limit.is_none_or(|l| size(file) <= l);
+        let mut copy = from.is_none() && limit.is_none_or(|l| size(file) <= l);
         let mut tries = 0;
         loop {
-            let args = plan(media, wanted, copy, budget)?;
-            let mut all: Vec<OsString> = ["-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-i"].map(Into::into).into();
-            all.push(file.into());
-            all.extend(args.iter().map(Into::into));
-            all.push(part.into());
-            let mut meter = Meter::default();
-            let run = self.job.run(&self.tools.join("ffmpeg.exe"), &all, |line| {
-                if let Some(p) = meter.read(line, media.duration) {
-                    on_progress(Progress { again: tries > 0, ..p });
-                }
-            });
-            match run.map_err(Failure::from) {
+            let mut args = plan(media, wanted, copy, budget)?;
+            if let Some((_, skip)) = from {
+                args.extend(["-ss".into(), format!("{skip:.3}"), "-t".into(), format!("{:.3}", media.duration)]);
+            }
+            let cut = from.map(|(enter, _)| (enter, None));
+            match self.run(file, cut, &args, part, media.duration, |p| on_progress(Progress { again: tries > 0, ..p })) {
                 Ok(()) => {
                     let (Some(limit), Some(now)) = (limit, budget.as_mut()) else { return Ok(()) };
                     let made = size(part);
@@ -501,8 +665,8 @@ mod tests {
         }
         fn make(&self, name: &str, args: &str) -> PathBuf {
             let file = self.0.join(name);
-            let ok = Command::new(tools().join("ffmpeg.exe")).args(["-v", "error", "-y"]).args(args.split(' ')).arg(&file).status().unwrap();
-            assert!(ok.success(), "could not make {name}");
+            let done = ffmpeg().args(["-v", "error", "-y"]).args(args.split(' ')).arg(&file).output().unwrap();
+            assert!(done.status.success(), "could not make {name}: {:?} {}", done.status, String::from_utf8_lossy(&done.stderr));
             file
         }
         fn out(&self) -> PathBuf {
@@ -516,6 +680,13 @@ mod tests {
     }
     fn tools() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor")
+    }
+    /// Without a console of its own, a closing terminal can stop it halfway.
+    fn ffmpeg() -> Command {
+        use std::os::windows::process::CommandExt;
+        let mut command = Command::new(tools().join("ffmpeg.exe"));
+        command.creation_flags(0x0800_0000).stdin(std::process::Stdio::null());
+        command
     }
     const PICTURE: &str = "-f lavfi -i testsrc2=s=641x361:r=25:d=3";
     const SOUND: &str = "-f lavfi -i sine=d=3";
@@ -561,7 +732,7 @@ mod tests {
         let c = Converter::new(tools());
         fs::write(place.0.join("s.srt"), "1\n00:00:00,500 --> 00:00:02,000\nمرحبا\n").unwrap();
         let film = place.0.join("film.mkv");
-        let ok = Command::new(tools().join("ffmpeg.exe"))
+        let ok = ffmpeg()
             .args(["-v", "error"]).args(PICTURE.split(' ')).args(SOUND.split(' '))
             .arg("-i").arg(place.0.join("s.srt"))
             .args("-map 0 -map 1 -map 2 -vf scale=640:360,format=yuv420p -c:v libopenh264 -c:a aac -c:s srt".split(' '))
@@ -648,7 +819,7 @@ mod tests {
         let tall = place.make("tall.mp4", "-f lavfi -i testsrc2=s=1080x1920:r=25:d=1 -c:v libopenh264 -b:v 4M");
         // As phones save tall videos: a wide picture with a note to turn it.
         let turned = place.0.join("turned.mp4");
-        assert!(Command::new(tools().join("ffmpeg.exe")).args(["-v", "error", "-display_rotation", "90", "-i"]).arg(&wide).args(["-c", "copy"]).arg(&turned).status().unwrap().success());
+        assert!(ffmpeg().args(["-v", "error", "-display_rotation", "90", "-i"]).arg(&wide).args(["-c", "copy"]).arg(&turned).status().unwrap().success());
         for (file, height, w, h) in [(&wide, 720.0, 1280.0, 720.0), (&tall, 720.0, 720.0, 1280.0), (&turned, 720.0, 720.0, 1280.0), (&wide, 480.0, 854.0, 480.0), (&wide, 2160.0, 1920.0, 1080.0)] {
             let made = c.convert(file, &Wanted { height: Some(height), ..ask(Mp4) }, &place.out(), |_| {}).unwrap();
             let s = &c.look(&made).unwrap().streams[0];
@@ -688,6 +859,88 @@ mod tests {
         assert!(bytes(&same).abs_diff(bytes(&film)) < 20_000);
         for format in [Mp4, Mp3] {
             assert!(c.convert(&film, &Wanted { fit: Some(0.02), ..ask(format) }, &place.out(), |_| {}).unwrap_err().error.starts_with("This size is too small"));
+        }
+    }
+
+    /// The brightness of every picture. The test video gets brighter by 2 every picture.
+    fn light(file: &Path) -> Vec<u8> {
+        let out = ffmpeg().args(["-v", "error", "-i"]).arg(file)
+            .args("-map 0:v:0 -vf format=gray,crop=1:1:160:120 -fps_mode passthrough -f rawvideo -".split(' ')).output().unwrap();
+        let (out, err) = (out.stdout, String::from_utf8_lossy(&out.stderr).into_owned());
+        assert!(!out.is_empty(), "{file:?}: {err}");
+        out
+    }
+
+    #[test]
+    fn cuts_video() {
+        let place = Place::new("cut");
+        let c = Converter::new(tools());
+        // 10 seconds at 10 pictures a second, a full picture every 2 seconds.
+        let picture = "-f lavfi -i color=black:s=320x240:r=10:d=10,format=yuv420p,geq=lum=20+N*2:cb=128:cr=128 -f lavfi -i sine=d=10 -g 20 -bf 0";
+        let sources = [
+            place.make("a.mp4", &format!("{picture} -c:v libopenh264 -b:v 1M -c:a aac")),
+            place.make("a.mkv", &format!("{picture} -c:v libopenh264 -b:v 1M -c:a aac")),
+            place.make("a.MOV", &format!("{picture} -c:v libopenh264 -b:v 1M -c:a aac")),
+            place.make("a.webm", &format!("{picture} -c:v libvpx-vp9 -cpu-used 8 -deadline realtime -c:a libopus")),
+            place.make("a.avi", &format!("{picture} -c:v mpeg4 -b:v 1M -sc_threshold 1000000000 -c:a libmp3lame")),
+            place.make("a.wmv", &format!("{picture} -c:v wmv2 -b:v 1M -sc_threshold 1000000000 -c:a wmav2")),
+            // Pictures that depend on later ones, as most real videos have.
+            place.make("b.mp4", &format!("{picture} -c:v mpeg4 -b:v 1M -bf 2 -sc_threshold 1000000000 -c:a aac")),
+            place.make("b.mkv", &format!("{picture} -c:v mpeg4 -b:v 1M -bf 2 -sc_threshold 1000000000 -c:a aac")),
+            place.make("a.ts", &format!("{picture} -c:v libopenh264 -b:v 1M -c:a aac")),
+        ];
+        for source in &sources {
+            let whole = light(source);
+            // The time of the original's picture that looks most like this one.
+            let time = |light: u8| (0..whole.len()).min_by_key(|i| whole[*i].abs_diff(light)).unwrap() as f64 / 10.0;
+            for exact in [false, true] {
+                let mut last = None;
+                let file = c.cut(source, &Part { start: 5.0, end: 8.0, exact }, &place.out(), |p| last = p.percent).unwrap_or_else(|e| panic!("{source:?}: {}", e.error));
+                let made = c.look(&file).unwrap();
+                // Which second of the original the part begins and ends with.
+                let pictures = light(&file);
+                let [from, to] = [pictures[0], pictures[pictures.len() - 1]].map(time);
+                println!("{:?} exact {exact}: {:.2} s, from {from:.2} to {to:.2}", file.file_name().unwrap(), made.duration);
+                let start = if exact { 5.0 } else { 4.0 };
+                assert!((from - start).abs() < 0.25 && (to - 7.9).abs() < 0.35, "{file:?} is from {from} to {to}");
+                // Copying can take a few pictures more, which is much at 10 a second.
+                assert!((made.duration - (8.0 - start)).abs() < if exact { 0.1 } else { 0.55 }, "{file:?} lasts {}", made.duration);
+                assert_eq!(made.streams.len(), 2);
+                assert!(last.is_some());
+                if !exact {
+                    assert_eq!(codecs(&made), codecs(&c.look(source).unwrap()));
+                    assert_eq!(file.extension().unwrap().to_ascii_lowercase(), source.extension().unwrap().to_ascii_lowercase());
+                }
+            }
+        }
+        // A kind of file that cannot be written becomes MKV.
+        let odd = place.0.join("odd.video");
+        fs::copy(&sources[0], &odd).unwrap();
+        assert_eq!(c.cut(&odd, &Part { start: 0.0, end: 2.0, exact: false }, &place.out(), |_| {}).unwrap().file_name().unwrap(), "odd cut.mkv");
+        assert_eq!(c.cut(&odd, &Part { start: 3.0, end: 3.0, exact: true }, &place.out(), |_| {}).unwrap_err().error, "The end must be after the start.");
+        assert!(!fs::read_dir(place.out()).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().contains("unfinished")));
+        // Pictures for the cut screen.
+        for source in &sources {
+            assert!(c.details(source).unwrap().video);
+            assert!(c.still(source, 5.0).unwrap().starts_with(&[0xFF, 0xD8]), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn cuts_sound() {
+        let place = Place::new("cut sound");
+        let c = Converter::new(tools());
+        let cover = "-f lavfi -i sine=d=10 -f lavfi -i color=red:s=200x200:r=1:d=1 -map 0 -map 1 -c:v mjpeg -disposition:v attached_pic";
+        for (name, args) in [("a.mp3", cover), ("a.m4a", cover), ("a.flac", cover), ("a.wav", "-f lavfi -i sine=d=10"), ("a.opus", "-f lavfi -i sine=d=10 -c:a libopus"), ("a.wma", "-f lavfi -i sine=d=10")] {
+            let source = place.make(name, args);
+            assert!(!c.details(&source).unwrap().video);
+            // Sound is always cut where it was marked, whatever was chosen.
+            let file = c.cut(&source, &Part { start: 2.5, end: 6.0, exact: true }, &place.out(), |_| {}).unwrap_or_else(|e| panic!("{name}: {}", e.error));
+            let made = c.look(&file).unwrap();
+            println!("{:?}: {:.2} s, {:?}", file.file_name().unwrap(), made.duration, codecs(&made));
+            assert!((made.duration - 3.5).abs() < 0.15, "{file:?} lasts {}", made.duration);
+            assert_eq!(codecs(&made), codecs(&c.look(&source).unwrap()));
+            assert_eq!(file.extension(), source.extension());
         }
     }
 }

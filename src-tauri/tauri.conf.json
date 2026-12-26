@@ -6,7 +6,10 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [{ "title": "MMBasicStudio", "width": 760, "height": 720, "minWidth": 520, "minHeight": 560 }],
-    "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost" }
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' blob:; media-src http://asset.localhost",
+      "assetProtocol": { "enable": true, "scope": [] }
+    }
   },
   "bundle": {
     "active": true,
