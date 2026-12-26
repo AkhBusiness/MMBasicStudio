@@ -6,6 +6,17 @@ const ARABIC = {
   'Video': 'فيديو',
   'Audio only': 'صوت فقط',
   'Convert': 'تحويل',
+  'Quality': 'الجودة',
+  'High': 'عالية',
+  'Normal': 'عادية',
+  'Small file': 'ملف صغير',
+  'Picture size': 'حجم الصورة',
+  'Same as the original': 'مثل الأصل',
+  'Sound quality': 'جودة الصوت',
+  'Fit in (MB)': 'الحد الأقصى للحجم (م.ب)',
+  'No limit': 'بلا حد',
+  'The quality is chosen to fit this size. The picture is made smaller if needed.': 'تُختار الجودة لتناسب هذا الحجم، وتُصغَّر الصورة إذا لزم الأمر.',
+  'Type a size in MB, such as 25.': 'اكتب حجمًا بالميغابايت، مثل 25.',
   'Files': 'الملفات',
   'Stop all': 'إلغاء الكل',
   'Clear finished': 'مسح المكتمل',
@@ -23,6 +34,8 @@ const ARABIC = {
   'Waiting': 'في الانتظار',
   'Starting...': 'جارٍ البدء...',
   'Converting to {format}': 'جارٍ التحويل إلى {format}',
+  'Making it smaller': 'جارٍ تصغير الحجم',
+  '{size} MB': '{size} م.ب',
   '{time} left': 'متبقٍ {time}',
   'Saved as {format}': 'تم الحفظ بصيغة {format}',
   'Cancelled': 'أُلغي',
@@ -38,6 +51,8 @@ const ARABIC = {
   'This is not a video or audio file, or it is damaged.': 'هذا ليس ملف فيديو أو صوت، أو أنه تالف.',
   'This file has no sound.': 'هذا الملف بلا صوت.',
   'This file has no video. Choose an audio format.': 'لا يوجد فيديو في هذا الملف. اختر صيغة صوت.',
+  'This size is too small for this file. Choose a larger one.': 'هذا الحجم صغير جدًا لهذا الملف. اختر حجمًا أكبر.',
+  'This file does not say how long it is, so its size cannot be chosen.': 'مدة هذا الملف غير معروفة، فلا يمكن اختيار حجمه.',
   'Could not save the folder choice.': 'تعذر حفظ اختيار المجلد.',
   'Could not save the setting.': 'تعذر حفظ الإعداد.',
   'Could not open the folder.': 'تعذر فتح المجلد.'
@@ -54,4 +69,5 @@ function translatePage() {
   document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr'
   for (const el of document.querySelectorAll('[data-t]')) el.textContent = t((el.dataset.t ||= el.textContent))
   for (const el of document.querySelectorAll('[data-t-label]')) el.label = t(el.dataset.tLabel)
+  for (const el of document.querySelectorAll('[data-t-placeholder]')) el.placeholder = t(el.dataset.tPlaceholder)
 }

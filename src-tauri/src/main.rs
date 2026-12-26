@@ -2,8 +2,9 @@
 
 mod convert;
 
-use convert::{Converter, Failure, Format};
+use convert::{Converter, Failure, Wanted};
 use pmm_common::settings::Settings;
+use serde::Serialize;
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -14,6 +15,12 @@ struct Shared {
     settings: Settings,
     /// The files made since the app opened. The page knows them by their place in this list.
     saved: Mutex<Vec<PathBuf>>,
+}
+
+#[derive(Serialize)]
+struct Saved {
+    id: usize,
+    bytes: u64,
 }
 
 fn save_folder(app: &AppHandle, shared: &Shared) -> PathBuf {
@@ -39,14 +46,15 @@ fn choose_files(window: tauri::WebviewWindow) -> Vec<PathBuf> {
 }
 
 #[tauri::command(async)]
-fn convert(file: PathBuf, format: Format, app: AppHandle, shared: State<Shared>) -> Result<usize, Failure> {
+fn convert(file: PathBuf, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
     let folder = save_folder(&app, &shared);
-    let made = shared.converter.convert(&file, format, &folder, |p| {
+    let made = shared.converter.convert(&file, &wanted, &folder, |p| {
         let _ = app.emit("progress", p);
     })?;
+    let bytes = made.metadata().map_or(0, |m| m.len());
     let mut saved = shared.saved.lock().unwrap();
     saved.push(made);
-    Ok(saved.len() - 1)
+    Ok(Saved { id: saved.len() - 1, bytes })
 }
 
 #[tauri::command(async)]
@@ -87,7 +95,7 @@ fn show_file(id: usize, app: AppHandle, shared: State<Shared>) -> Result<(), Fai
 }
 
 /// What the page may keep in the settings file.
-const CHOICES: [&str; 2] = ["language", "format"];
+const CHOICES: [&str; 5] = ["language", "format", "quality", "height", "sound"];
 
 #[tauri::command]
 fn settings(shared: State<Shared>) -> HashMap<&'static str, String> {

@@ -8,7 +8,7 @@ const call = (name, args) => invoke(name, args).then(
 
 window.api = {
   chooseFiles: () => call('choose_files'),
-  convert: (file, format) => call('convert', { file, format }),
+  convert: (file, wanted) => call('convert', { file, wanted }),
   cancel: () => call('cancel'),
   folder: () => call('folder'),
   chooseFolder: () => call('choose_folder'),

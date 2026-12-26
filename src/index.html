@@ -33,8 +33,42 @@
         <option value="flac">FLAC</option>
       </optgroup>
     </select>
-    <button id="convertBtn" class="primary" data-t>Convert</button>
   </div>
+  <div id="choices">
+    <div id="qualityRow">
+      <label for="quality" data-t>Quality</label>
+      <div class="row"><select id="quality">
+        <option value="high" data-t>High</option>
+        <option value="normal" data-t selected>Normal</option>
+        <option value="small" data-t>Small file</option>
+      </select></div>
+    </div>
+    <div id="heightRow">
+      <label for="height" data-t>Picture size</label>
+      <div class="row"><select id="height">
+        <option value="" data-t>Same as the original</option>
+        <option value="2160">4K (2160p)</option>
+        <option value="1080">Full HD (1080p)</option>
+        <option value="720">HD (720p)</option>
+        <option value="480">480p</option>
+        <option value="360">360p</option>
+      </select></div>
+    </div>
+    <div id="soundRow">
+      <label for="sound" data-t>Sound quality</label>
+      <div class="row"><select id="sound">
+        <option value="high" data-t>High</option>
+        <option value="normal" data-t selected>Normal</option>
+        <option value="small" data-t>Small file</option>
+      </select></div>
+    </div>
+    <div id="fitRow">
+      <label for="fit" data-t>Fit in (MB)</label>
+      <div class="row"><input id="fit" type="text" inputmode="decimal" maxlength="8" autocomplete="off" data-t-placeholder="No limit"></div>
+    </div>
+  </div>
+  <p id="hint" class="muted"></p>
+  <button id="convertBtn" class="primary" data-t>Convert</button>
   <p id="message" role="status" hidden></p>
 
   <section id="files" hidden>

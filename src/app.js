@@ -18,6 +18,46 @@ function clock(s) {
 }
 const nameOf = (format) => (format === 'webm' ? 'WebM' : format.toUpperCase())
 
+// A small file is shown as 0.35, a large one as 120.4. Rounded up, so that a limit never looks broken by rounding.
+const megabytes = (bytes) => (bytes < 1e6 ? Math.ceil(bytes / 1e4) / 100 : Math.round(bytes / 1e5) / 10)
+
+// ---- What to make ----
+
+const CHOICES = ['format', 'quality', 'height', 'sound']
+const isVideo = () => ['mp4', 'mkv', 'webm'].includes($('format').value)
+const isExact = () => ['wav', 'flac'].includes($('format').value)
+
+// The size limit as a number, null when there is none, or NaN when it makes no sense.
+function limit() {
+  const text = $('fit').value.trim().replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[,٫]/, '.')
+  if (!text || isExact()) return null
+  return /^\d*\.?\d+$/.test(text) && Number(text) > 0 ? Number(text) : NaN
+}
+
+// WAV and FLAC keep the sound exactly, so there is nothing to choose for them.
+function showChoices() {
+  $('qualityRow').hidden = $('heightRow').hidden = !isVideo()
+  $('soundRow').hidden = $('fitRow').hidden = isExact()
+  const limited = limit() !== null
+  $('quality').disabled = limited && isVideo()
+  $('hint').textContent = limited && isVideo() ? t('The quality is chosen to fit this size. The picture is made smaller if needed.') : ''
+}
+
+// What is chosen now, or null after saying what is wrong with it.
+function wanted() {
+  const fit = limit()
+  if (Number.isNaN(fit)) {
+    say('Type a size in MB, such as 25.')
+    $('fit').focus()
+    return null
+  }
+  say('')
+  return { format: $('format').value, quality: $('quality').value, height: Number($('height').value) || null, sound: $('sound').value, fit }
+}
+
+// In Arabic, an invisible mark keeps the parts in reading order around names such as MP4.
+const dot = () => (language === 'ar' ? ' \u200f· ' : ' · ')
+
 // ---- The list ----
 
 // States: ready, waiting, active, done, failed, cancelled
@@ -49,20 +89,20 @@ function add(paths) {
 }
 
 function describe(file) {
-  const format = file.format && nameOf(file.format)
+  const format = file.wanted && nameOf(file.wanted.format)
   switch (file.state) {
     case 'ready': return t('Ready')
-    case 'waiting': return `${t('Waiting')} · ${format}`
+    case 'waiting': return `${t('Waiting')}${dot()}${format}`
     case 'active': {
       const p = file.progress
       if (!p) return t('Starting...')
       return [
-        t('Converting to {format}', { format }),
+        p.again ? t('Making it smaller') : t('Converting to {format}', { format }),
         p.percent !== null && `${Math.floor(p.percent)}%`,
         p.eta !== null && t('{time} left', { time: clock(p.eta) })
-      ].filter(Boolean).join(' · ')
+      ].filter(Boolean).join(dot())
     }
-    case 'done': return t('Saved as {format}', { format })
+    case 'done': return `${t('Saved as {format}', { format })}${dot()}${t('{size} MB', { size: megabytes(file.bytes) })}`
     case 'failed': return t(file.error)
     case 'cancelled': return t('Cancelled')
   }
@@ -111,7 +151,9 @@ function cancel(file) {
   window.api.cancel()
 }
 function retry(file) {
-  file.format = $('format').value
+  const now = wanted()
+  if (!now) return
+  file.wanted = now
   setState(file, 'waiting')
   work()
 }
@@ -130,14 +172,15 @@ async function work() {
     setState(file, 'active')
     // The save folder may have been deleted or unplugged. The app then uses Videos, so show that.
     showFolder(await window.api.folder())
-    const r = file.stop ? { cancelled: true } : await window.api.convert(file.path, file.format)
+    const r = file.stop ? { cancelled: true } : await window.api.convert(file.path, file.wanted)
     file.stop = false
     if (r.cancelled) setState(file, 'cancelled')
     else if (r.error) {
       file.error = r.error
       setState(file, 'failed')
     } else {
-      file.saved = r.value
+      file.saved = r.value.id
+      file.bytes = r.value.bytes
       setState(file, 'done')
     }
   }
@@ -158,9 +201,10 @@ window.api.onProgress((p) => {
 $('convertBtn').addEventListener('click', () => {
   const ready = files.filter((f) => f.state === 'ready')
   if (!ready.length) return say('Add files first.')
-  say('')
+  const now = wanted()
+  if (!now) return
   for (const file of ready) {
-    file.format = $('format').value
+    file.wanted = now
     setState(file, 'waiting')
   }
   work()
@@ -191,6 +235,7 @@ function setLanguage(code) {
   language = $('language').value = code
   translatePage()
   $('message').textContent = t(message)
+  showChoices()
   files.forEach(showFile)
 }
 async function keep(key, value) {
@@ -201,13 +246,14 @@ $('language').addEventListener('change', () => {
   setLanguage($('language').value)
   keep('language', language)
 })
-$('format').addEventListener('change', () => keep('format', $('format').value))
+for (const key of CHOICES) $(key).addEventListener('change', () => { showChoices(); keep(key, $(key).value) })
+$('fit').addEventListener('input', showChoices)
 
 async function start() {
-  const { language: known, format } = (await window.api.settings()).value ?? {}
+  const { language: known, ...rest } = (await window.api.settings()).value ?? {}
+  for (const key of CHOICES) if ([...$(key).options].some((o) => o.value === rest[key])) $(key).value = rest[key]
   // The first time, follow Windows.
   setLanguage(known ?? (navigator.language.startsWith('ar') ? 'ar' : 'en'))
-  if ([...$('format').options].some((o) => o.value === format)) $('format').value = format
   showFolder(await window.api.folder())
 }
 start()
