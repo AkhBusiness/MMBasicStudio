@@ -12,7 +12,7 @@
     "active": true,
     "targets": "nsis",
     "publisher": "AkhBusiness",
-    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "icon": ["../common/brand/MMBasicStudio/MMBasicStudio.ico", "../common/brand/MMBasicStudio/PNG/MMBasicStudio-256.png"],
     "resources": {
       "../vendor/*": "vendor/",
       "../common/licenses/GPL-3.0.txt": "licenses/GPL-3.0.txt",
@@ -21,7 +21,7 @@
     },
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper" },
-      "nsis": { "installMode": "currentUser", "installerIcon": "icons/icon.ico", "installerHooks": "installer.nsh" }
+      "nsis": { "installMode": "currentUser", "installerIcon": "../common/brand/MMBasicStudio/MMBasicStudio.ico", "uninstallerIcon": "../common/brand/MMBasicStudio/MMBasicStudio.ico", "installerHooks": "installer.nsh" }
     }
   }
 }

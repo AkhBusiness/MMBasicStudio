@@ -1,3 +1,8 @@
+:root {
+  /* The main orange in dark mode, because the bright one is yellow. */
+  --accent: light-dark(#D34200, #FF8B00);
+  --on-accent: light-dark(#ffffff, #090D15);
+}
 header { margin-bottom: 20px; }
 header h1 { margin: 0; }
 #language { flex: none; height: 32px; padding: 0 10px; font-size: 13px; }
