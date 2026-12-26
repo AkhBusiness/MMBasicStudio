@@ -1,0 +1,15 @@
+{
+  "name": "mmbasicstudio",
+  "version": "0.0.1",
+  "description": "Convert video and audio files, on Windows",
+  "private": true,
+  "scripts": {
+    "setup": "node common/scripts/fetch-tools.mjs vendor ffmpeg",
+    "ui": "node -e \"require('fs').cpSync('common/ui','src/common',{recursive:true})\"",
+    "start": "tauri dev",
+    "dist": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}

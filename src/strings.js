@@ -1,0 +1,57 @@
+// The app's text. The English text is the key, so a missing translation still shows something.
+const ARABIC = {
+  'Drop video or audio files here': 'أفلت ملفات الفيديو أو الصوت هنا',
+  'Add files': 'إضافة ملفات',
+  'Convert to': 'التحويل إلى',
+  'Video': 'فيديو',
+  'Audio only': 'صوت فقط',
+  'Convert': 'تحويل',
+  'Files': 'الملفات',
+  'Stop all': 'إلغاء الكل',
+  'Clear finished': 'مسح المكتمل',
+  'Saving to': 'الحفظ في',
+  'Open folder': 'فتح المجلد',
+  'Change': 'تغيير',
+
+  'Cancel': 'إلغاء',
+  'Remove': 'إزالة',
+  'Try again': 'إعادة المحاولة',
+  'Show in folder': 'عرض في المجلد',
+  'Takes it off this list. Your files stay where they are.': 'إزالة من هذه القائمة فقط، وتبقى ملفاتك في مكانها.',
+
+  'Ready': 'جاهز',
+  'Waiting': 'في الانتظار',
+  'Starting...': 'جارٍ البدء...',
+  'Converting to {format}': 'جارٍ التحويل إلى {format}',
+  '{time} left': 'متبقٍ {time}',
+  'Saved as {format}': 'تم الحفظ بصيغة {format}',
+  'Cancelled': 'أُلغي',
+  'Add files first.': 'أضف ملفات أولًا.',
+
+  // From the app itself (src-tauri).
+  'Something is already running.': 'هناك عملية تعمل الآن.',
+  'The converter could not start. Install MMBasicStudio again.': 'تعذر تشغيل المحوّل. أعد تثبيت MMBasicStudio.',
+  'The disk is full.': 'القرص ممتلئ.',
+  'MMBasicStudio may not read this file or save in this folder.': 'لا يُسمح لـ MMBasicStudio بقراءة هذا الملف أو الحفظ في هذا المجلد.',
+  'The file was deleted or moved.': 'حُذف الملف أو نُقل.',
+  'This file could not be converted. It may be damaged.': 'تعذر تحويل هذا الملف. قد يكون تالفًا.',
+  'This is not a video or audio file, or it is damaged.': 'هذا ليس ملف فيديو أو صوت، أو أنه تالف.',
+  'This file has no sound.': 'هذا الملف بلا صوت.',
+  'This file has no video. Choose an audio format.': 'لا يوجد فيديو في هذا الملف. اختر صيغة صوت.',
+  'Could not save the folder choice.': 'تعذر حفظ اختيار المجلد.',
+  'Could not save the setting.': 'تعذر حفظ الإعداد.',
+  'Could not open the folder.': 'تعذر فتح المجلد.'
+}
+
+let language = 'en'
+function t(text, values = {}) {
+  const found = (language === 'ar' && ARABIC[text]) || text
+  return found.replace(/\{(\w+)\}/g, (all, key) => values[key] ?? all)
+}
+
+function translatePage() {
+  document.documentElement.lang = language
+  document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr'
+  for (const el of document.querySelectorAll('[data-t]')) el.textContent = t((el.dataset.t ||= el.textContent))
+  for (const el of document.querySelectorAll('[data-t-label]')) el.label = t(el.dataset.tLabel)
+}

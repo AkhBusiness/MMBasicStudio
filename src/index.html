@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MMBasicStudio</title>
+<link rel="stylesheet" href="common/theme.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main>
+  <header class="row between">
+    <h1>MMBasicStudio</h1>
+    <select id="language" aria-label="Language / اللغة"><option value="ar">العربية</option><option value="en">English</option></select>
+  </header>
+
+  <div id="drop">
+    <p data-t>Drop video or audio files here</p>
+    <button id="addBtn" type="button" data-t>Add files</button>
+  </div>
+
+  <label for="format" data-t>Convert to</label>
+  <div class="row">
+    <select id="format">
+      <optgroup data-t-label="Video">
+        <option value="mp4">MP4</option>
+        <option value="mkv">MKV</option>
+        <option value="webm">WebM</option>
+      </optgroup>
+      <optgroup data-t-label="Audio only">
+        <option value="mp3">MP3</option>
+        <option value="m4a">M4A</option>
+        <option value="wav">WAV</option>
+        <option value="flac">FLAC</option>
+      </optgroup>
+    </select>
+    <button id="convertBtn" class="primary" data-t>Convert</button>
+  </div>
+  <p id="message" role="status" hidden></p>
+
+  <section id="files" hidden>
+    <div class="row between">
+      <h2 data-t>Files</h2>
+      <div class="actions">
+        <button id="stopBtn" data-t>Stop all</button>
+        <button id="clearBtn" data-t>Clear finished</button>
+      </div>
+    </div>
+    <ul id="items"></ul>
+  </section>
+</main>
+<footer>
+  <span class="muted" data-t>Saving to</span> <span id="folder" dir="ltr"></span>
+  <button id="openBtn" data-t>Open folder</button>
+  <button id="folderBtn" data-t>Change</button>
+</footer>
+<script src="api.js"></script>
+<script src="strings.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
