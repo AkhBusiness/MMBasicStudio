@@ -52,13 +52,8 @@ function closeCut() {
 }
 
 function showCut() {
-  $('cutHint').textContent = t($('cutting').value === 'exact'
-    ? 'Begins and ends where you marked. Takes longer, and the quality drops very slightly.'
-    : 'The part may begin a few seconds before the start you marked.')
   if (!cut) return
   $('screen').hidden = !cut.video
-  // Sound is always cut exactly and without losing quality.
-  $('cuttingRow').hidden = !cut.video
   $('playBtn').disabled = $('playPartBtn').disabled = !cut.plays
   $('playBtn').textContent = t(player.paused ? 'Play' : 'Pause')
   $('cutNote').hidden = cut.plays
@@ -187,5 +182,5 @@ $('saveBtn').addEventListener('click', () => {
   if (cut.end <= cut.start) return sayCut('The end must be after the start.')
   const { path, start, end } = cut
   closeCut()
-  addPart(path, { start, end, exact: $('cutting').value === 'exact' })
+  addPart(path, { start, end })
 })

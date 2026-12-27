@@ -23,7 +23,7 @@ const megabytes = (bytes) => (bytes < 1e6 ? Math.ceil(bytes / 1e4) / 100 : Math.
 
 // ---- What to make ----
 
-const CHOICES = ['format', 'quality', 'height', 'sound', 'cutting']
+const CHOICES = ['format', 'quality', 'height', 'sound']
 const isVideo = () => ['mp4', 'mkv', 'webm'].includes($('format').value)
 const isExact = () => ['wav', 'flac'].includes($('format').value)
 
@@ -270,7 +270,7 @@ $('language').addEventListener('change', () => {
   setLanguage($('language').value)
   keep('language', language)
 })
-for (const key of CHOICES) $(key).addEventListener('change', () => { showChoices(); showCut(); keep(key, $(key).value) })
+for (const key of CHOICES) $(key).addEventListener('change', () => { showChoices(); keep(key, $(key).value) })
 $('fit').addEventListener('input', showChoices)
 
 async function start() {

@@ -171,8 +171,6 @@ pub struct Wanted {
 pub struct Part {
     pub start: f64,
     pub end: f64,
-    /// Starts exactly where it was marked, which needs encoding again.
-    pub exact: bool,
 }
 
 /// What the page needs to know before cutting a file.
@@ -521,7 +519,7 @@ impl Converter {
         Ok(times.filter(|t| *t <= start + 0.001).fold(0.0, f64::max))
     }
 
-    /// Saves a part of a file in the file's own format.
+    /// Saves a part of a file. It is copied when that can begin where it was marked, and otherwise encoded again.
     pub fn cut(&self, file: &Path, part: &Part, folder: &Path, mut on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
         let media = self.look(file)?;
         let end = if media.duration > 0.0 { part.end.min(media.duration) } else { part.end };
@@ -534,7 +532,10 @@ impl Converter {
         let stem = format!("{} cut", file.file_stem().unwrap_or_default().to_string_lossy());
         let video = media.has_video();
 
-        if part.exact && video {
+        let full = if video { self.full_picture(file, &media, start)? } else { start };
+
+        // Less than one picture apart is the same place.
+        if start - full > 0.015 {
             let format = match extension.as_str() {
                 "mkv" => Mkv,
                 "webm" => Webm,
@@ -543,12 +544,11 @@ impl Converter {
             let wanted = Wanted { format, quality: Level::High, height: None, sound: Level::High, fit: None };
             // Enter the file a little before the full picture that the start depends on. TV recordings
             // would otherwise begin at the next full picture.
-            let enter = (self.full_picture(file, &media, start)? - 1.0).max(0.0);
+            let enter = (full - 1.0).max(0.0);
             let media = Media { duration: end - start, ..media };
             return self.save(folder, &stem, format.extension(), |to| self.make(file, &media, &wanted, Some((enter, start - enter)), to, on_progress));
         }
 
-        let start = if video { self.full_picture(file, &media, start)? } else { start };
         // Matroska holds nearly everything, for kinds of files that cannot be written.
         let fallback = if video { "mkv" } else { "mka" };
         let mut copy = |extension: &str| {
@@ -893,15 +893,17 @@ mod tests {
             let whole = light(source);
             // The time of the original's picture that looks most like this one.
             let time = |light: u8| (0..whole.len()).min_by_key(|i| whole[*i].abs_diff(light)).unwrap() as f64 / 10.0;
-            for exact in [false, true] {
+            // Copied from a full picture, about 4 seconds in, and encoded again from anywhere else.
+            let full = c.full_picture(source, &c.look(source).unwrap(), 4.9).unwrap();
+            assert!((full - 4.0).abs() < 0.15, "{source:?}: {full}");
+            for (start, exact) in [(full, false), (5.0, true)] {
                 let mut last = None;
-                let file = c.cut(source, &Part { start: 5.0, end: 8.0, exact }, &place.out(), |p| last = p.percent).unwrap_or_else(|e| panic!("{source:?}: {}", e.error));
+                let file = c.cut(source, &Part { start, end: 8.0 }, &place.out(), |p| last = p.percent).unwrap_or_else(|e| panic!("{source:?}: {}", e.error));
                 let made = c.look(&file).unwrap();
                 // Which second of the original the part begins and ends with.
                 let pictures = light(&file);
                 let [from, to] = [pictures[0], pictures[pictures.len() - 1]].map(time);
                 println!("{:?} exact {exact}: {:.2} s, from {from:.2} to {to:.2}", file.file_name().unwrap(), made.duration);
-                let start = if exact { 5.0 } else { 4.0 };
                 assert!((from - start).abs() < 0.25 && (to - 7.9).abs() < 0.35, "{file:?} is from {from} to {to}");
                 // Copying can take a few pictures more, which is much at 10 a second.
                 assert!((made.duration - (8.0 - start)).abs() < if exact { 0.1 } else { 0.55 }, "{file:?} lasts {}", made.duration);
@@ -916,8 +918,8 @@ mod tests {
         // A kind of file that cannot be written becomes MKV.
         let odd = place.0.join("odd.video");
         fs::copy(&sources[0], &odd).unwrap();
-        assert_eq!(c.cut(&odd, &Part { start: 0.0, end: 2.0, exact: false }, &place.out(), |_| {}).unwrap().file_name().unwrap(), "odd cut.mkv");
-        assert_eq!(c.cut(&odd, &Part { start: 3.0, end: 3.0, exact: true }, &place.out(), |_| {}).unwrap_err().error, "The end must be after the start.");
+        assert_eq!(c.cut(&odd, &Part { start: 0.0, end: 2.0 }, &place.out(), |_| {}).unwrap().file_name().unwrap(), "odd cut.mkv");
+        assert_eq!(c.cut(&odd, &Part { start: 3.0, end: 3.0 }, &place.out(), |_| {}).unwrap_err().error, "The end must be after the start.");
         assert!(!fs::read_dir(place.out()).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().contains("unfinished")));
         // Pictures for the cut screen.
         for source in &sources {
@@ -934,8 +936,7 @@ mod tests {
         for (name, args) in [("a.mp3", cover), ("a.m4a", cover), ("a.flac", cover), ("a.wav", "-f lavfi -i sine=d=10"), ("a.opus", "-f lavfi -i sine=d=10 -c:a libopus"), ("a.wma", "-f lavfi -i sine=d=10")] {
             let source = place.make(name, args);
             assert!(!c.details(&source).unwrap().video);
-            // Sound is always cut where it was marked, whatever was chosen.
-            let file = c.cut(&source, &Part { start: 2.5, end: 6.0, exact: true }, &place.out(), |_| {}).unwrap_or_else(|e| panic!("{name}: {}", e.error));
+            let file = c.cut(&source, &Part { start: 2.5, end: 6.0 }, &place.out(), |_| {}).unwrap_or_else(|e| panic!("{name}: {}", e.error));
             let made = c.look(&file).unwrap();
             println!("{:?}: {:.2} s, {:?}", file.file_name().unwrap(), made.duration, codecs(&made));
             assert!((made.duration - 3.5).abs() < 0.15, "{file:?} lasts {}", made.duration);
