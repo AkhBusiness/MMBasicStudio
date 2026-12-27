@@ -77,7 +77,7 @@ function add(paths) {
   say('')
   for (const path of paths) {
     // A file that is still to be converted is not added twice.
-    if (files.some((f) => f.path === path && !f.part && ['ready', 'waiting', 'active'].includes(f.state))) continue
+    if (files.some((f) => f.path === path && !f.part && !f.merge && ['ready', 'waiting', 'active'].includes(f.state))) continue
     setState(newFile(path), 'ready')
   }
 }
@@ -103,6 +103,18 @@ function addPart(path, part) {
   work()
 }
 
+// "first.mp4 + 2" for a merge of three files. `now` is what was chosen for the new file.
+function addMerge(paths, now) {
+  const file = newFile(paths[0])
+  file.merge = paths
+  file.wanted = now
+  file.label.textContent += ` + ${paths.length - 1}`
+  file.label.title = paths.join('\n')
+  setState(file, 'waiting')
+  file.row.scrollIntoView({ block: 'nearest' })
+  work()
+}
+
 function describe(file) {
   if (!file.part) return describeState(file)
   // The marks keep "from - to" in this order in Arabic.
@@ -118,7 +130,7 @@ function describeState(file) {
       const p = file.progress
       if (!p) return t('Starting...')
       return [
-        p.again ? t('Making it smaller') : file.part ? t('Cutting') : t('Converting to {format}', { format }),
+        p.again ? t('Making it smaller') : file.part ? t('Cutting') : file.merge ? t('Merging') : t('Converting to {format}', { format }),
         p.percent !== null && `${Math.floor(p.percent)}%`,
         p.eta !== null && t('{time} left', { time: clock(p.eta) })
       ].filter(Boolean).join(dot())
@@ -155,6 +167,7 @@ const isOver = (f) => f.state === 'done' || f.state === 'cancelled'
 const isGoing = (f) => f.state === 'waiting' || f.state === 'active'
 function showList() {
   $('files').hidden = !files.length
+  $('mergeBtn').hidden = files.filter((f) => f.state === 'ready').length < 2
   $('stopBtn').hidden = files.filter(isGoing).length < 2
   $('clearBtn').hidden = !files.some(isOver)
 }
@@ -172,7 +185,7 @@ function cancel(file) {
   window.api.cancel()
 }
 function retry(file) {
-  if (!file.part) {
+  if (!file.part && !file.merge) {
     const now = wanted()
     if (!now) return
     file.wanted = now
@@ -195,7 +208,7 @@ async function work() {
     setState(file, 'active')
     // The save folder may have been deleted or unplugged. The app then uses Videos, so show that.
     showFolder(await window.api.folder())
-    const r = file.stop ? { cancelled: true } : await (file.part ? window.api.cut(file.path, file.part) : window.api.convert(file.path, file.wanted))
+    const r = file.stop ? { cancelled: true } : await (file.part ? window.api.cut(file.path, file.part) : file.merge ? window.api.merge(file.merge, file.wanted) : window.api.convert(file.path, file.wanted))
     file.stop = false
     if (r.cancelled) setState(file, 'cancelled')
     else if (r.error) {
@@ -260,6 +273,7 @@ function setLanguage(code) {
   $('message').textContent = t(message)
   showChoices()
   showCut()
+  showMerge()
   files.forEach(showFile)
 }
 async function keep(key, value) {
@@ -280,5 +294,5 @@ async function start() {
   setLanguage(known ?? (navigator.language.startsWith('ar') ? 'ar' : 'en'))
   showFolder(await window.api.folder())
 }
-// cut.js has to be there first.
+// cut.js and merge.js have to be there first.
 addEventListener('DOMContentLoaded', start)

@@ -75,12 +75,28 @@
     <div class="row between">
       <h2 data-t>Files</h2>
       <div class="actions">
+        <button id="mergeBtn" data-t>Merge</button>
         <button id="stopBtn" data-t>Stop all</button>
         <button id="clearBtn" data-t>Clear finished</button>
       </div>
     </div>
     <ul id="items"></ul>
   </section>
+</main>
+
+<main id="merge" hidden>
+  <div class="row">
+    <button id="mergeBackBtn" type="button" data-t>Back</button>
+    <h2 data-t>Merge into one file</h2>
+  </div>
+  <p class="muted" data-t>The files play one after another, in this order.</p>
+  <ol id="order"></ol>
+  <p id="mergeNote" class="muted"></p>
+  <div class="row">
+    <button id="mergeSaveBtn" type="button" class="primary" data-t>Merge</button>
+    <span id="total" class="muted"></span>
+  </div>
+  <p id="mergeMessage" class="error" role="status" hidden></p>
 </main>
 
 <main id="cut" hidden>
@@ -130,5 +146,6 @@
 <script src="strings.js"></script>
 <script src="app.js"></script>
 <script src="cut.js"></script>
+<script src="merge.js"></script>
 </body>
 </html>

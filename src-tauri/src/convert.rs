@@ -76,6 +76,21 @@ impl Format {
     fn is_video(self) -> bool {
         matches!(self, Mp4 | Mkv | Webm)
     }
+    /// Whether a video format can take this as it is, and play everywhere.
+    fn holds_picture(self, v: &Stream) -> bool {
+        match self {
+            Mp4 => v.codec == "h264" && matches!(v.pixels.as_str(), "yuv420p" | "yuvj420p"),
+            Webm => matches!(v.codec.as_str(), "vp8" | "vp9" | "av1"),
+            _ => true,
+        }
+    }
+    fn holds_sound(self, a: &Stream) -> bool {
+        match self {
+            Mp4 => matches!(a.codec.as_str(), "aac" | "mp3"),
+            Webm => matches!(a.codec.as_str(), "opus" | "vorbis"),
+            _ => true,
+        }
+    }
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -101,6 +116,21 @@ struct Stream {
     bits: u64,
     transfer: String,
     cover: bool,
+    /// How wide one dot is compared to its height. Not 1 in some old videos.
+    dot: f64,
+    /// Saved lying down, with a note to turn it, as phones do.
+    turned: bool,
+    sample_rate: u64,
+    /// Everything that must be the same before two files can be joined without encoding.
+    kin: String,
+}
+
+impl Stream {
+    /// The size as it is seen.
+    fn seen(&self) -> (f64, f64) {
+        let (w, h) = (self.width * self.dot, self.height);
+        if self.turned { (h, w) } else { (w, h) }
+    }
 }
 
 struct Media {
@@ -113,7 +143,13 @@ struct Media {
 
 impl Media {
     fn has_video(&self) -> bool {
-        self.streams.iter().any(|s| s.kind == "video" && !s.cover)
+        self.video().is_some()
+    }
+    fn video(&self) -> Option<&Stream> {
+        self.streams.iter().find(|s| s.kind == "video" && !s.cover)
+    }
+    fn sound(&self) -> Option<&Stream> {
+        self.streams.iter().find(|s| s.kind == "audio")
     }
 }
 
@@ -128,7 +164,15 @@ fn parse(json: &str) -> Media {
     let streams = all["streams"].as_array().into_iter().flatten().map(|s| {
         let fps = s["avg_frame_rate"].as_str().and_then(|r| r.split_once('/'));
         let fps = fps.and_then(|(a, b)| Some(a.parse::<f64>().ok()? / b.parse::<f64>().ok()?));
+        let dot = s["sample_aspect_ratio"].as_str().and_then(|r| r.split_once(':'));
+        let dot = dot.and_then(|(a, b)| Some(a.parse::<f64>().ok()? / b.parse::<f64>().ok()?));
+        let turn = s["side_data_list"].as_array().into_iter().flatten().map(|d| number(&d["rotation"])).find(|r| *r != 0.0).unwrap_or(0.0);
+        let same = ["index", "codec_name", "profile", "width", "height", "pix_fmt", "sample_aspect_ratio", "color_transfer", "sample_rate", "channels", "extradata_hash"];
         Stream {
+            dot: dot.filter(|d| d.is_finite() && *d > 0.0).unwrap_or(1.0),
+            turned: (turn.abs() / 90.0).round() % 2.0 == 1.0,
+            sample_rate: number(&s["sample_rate"]) as u64,
+            kin: same.iter().map(|k| s[*k].to_string()).collect::<Vec<_>>().join(" ") + &turn.to_string(),
             index: number(&s["index"]) as u64,
             kind: text(&s["codec_type"]),
             codec: text(&s["codec_name"]),
@@ -178,6 +222,7 @@ pub struct Part {
 pub struct Details {
     duration: f64,
     video: bool,
+    sound: bool,
 }
 
 /// A bitrate that looks good in H.264 for this many pixels.
@@ -185,11 +230,15 @@ fn good_bitrate(pixels: f64, fps: f64) -> f64 {
     5_000_000.0 * (pixels / 921_600.0).powf(0.75) * (fps.min(120.0) / 30.0).sqrt()
 }
 
+/// Newer codecs need less for the same picture.
+fn room(codec: &str) -> f64 {
+    if matches!(codec, "hevc" | "av1" | "vp9") { 2.0 } else { 1.3 }
+}
+
 /// The H.264 encoder aims at a bitrate, so it is worked out from the picture size and what the original used.
 fn video_bitrate(v: &Stream, shrink: f64, whole_file: f64, quality: Level) -> f64 {
     let original = if v.bitrate > 0.0 { v.bitrate } else { whole_file };
-    // Newer codecs need less for the same picture.
-    let room = if matches!(v.codec.as_str(), "hevc" | "av1" | "vp9") { 2.0 } else { 1.3 };
+    let room = room(&v.codec);
     let (good, most) = match quality {
         Level::High => (1.7, original * room * 1.3),
         Level::Normal => (1.0, original * room),
@@ -206,6 +255,12 @@ fn sound_bitrate(a: &Stream, sound: Level) -> f64 {
         Level::Small => 128_000.0,
     };
     stereo * match a.channels { 1 => 0.5, 0 | 2 => 1.0, _ => 2.0 }
+}
+
+/// Without this, HDR video from phones comes out grey.
+fn colours(v: &Stream) -> &'static str {
+    let hdr = matches!(v.transfer.as_str(), "smpte2084" | "arib-std-b67");
+    if hdr { "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv," } else { "" }
 }
 
 /// What a file with a size limit is aimed at.
@@ -274,15 +329,10 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
     let rate_of = |a: &Stream| sound_bitrate(a, wanted.sound).min(share.unwrap_or(f64::MAX)).max(24_000.0);
 
     add(&format!("-map 0:{}", v.index));
-    let plain = matches!(v.pixels.as_str(), "yuv420p" | "yuvj420p");
     let keep = copy
         && shrink == 1.0
         && (wanted.quality != Level::Small || budget.is_some())
-        && match format {
-            Mp4 => v.codec == "h264" && plain,
-            Webm => matches!(v.codec.as_str(), "vp8" | "vp9" | "av1"),
-            _ => true,
-        };
+        && format.holds_picture(v);
     if keep {
         add("-c:v copy");
     } else {
@@ -301,9 +351,7 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
             shrink *= budget.map_or(1.0, |b| b.shrink);
             left = Some(bits);
         }
-        let hdr = matches!(v.transfer.as_str(), "smpte2084" | "arib-std-b67");
-        // Without this, HDR video from phones comes out grey.
-        let colours = if hdr { "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv," } else { "" };
+        let colours = colours(v);
         let scale = if shrink < 1.0 { format!("round(iw*{shrink}/2)*2:round(ih*{shrink}/2)*2") } else { "trunc(iw/2)*2:trunc(ih/2)*2".into() };
         add(&format!("-vf {colours}scale={scale},format=yuv420p"));
         let quality = if left.is_some() { Level::High } else { wanted.quality };
@@ -323,13 +371,8 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
 
     for (i, a) in audio.iter().enumerate() {
         add(&format!("-map 0:{}", a.index));
-        let fits = match format {
-            Mp4 => matches!(a.codec.as_str(), "aac" | "mp3"),
-            Webm => matches!(a.codec.as_str(), "opus" | "vorbis"),
-            _ => true,
-        };
         let rate = rate_of(a);
-        if fits && keep_sound(a) {
+        if format.holds_sound(a) && keep_sound(a) {
             add(&format!("-c:a:{i} copy"));
         } else if format == Webm {
             add(&format!("-c:a:{i} libopus -b:a:{i} {rate:.0} -filter:a:{i} aformat=channel_layouts=7.1|5.1|stereo|mono"));
@@ -390,6 +433,119 @@ fn copy_plan(media: &Media, extension: &str) -> Vec<String> {
     args
 }
 
+/// What ffmpeg reads.
+struct Source {
+    /// The files, with what comes before each.
+    input: Vec<OsString>,
+    bytes: f64,
+    media: Media,
+    can_copy: bool,
+    /// How much to leave out at the start.
+    skip: Option<f64>,
+    /// Filters that turn several files into one picture [v] and one sound [a].
+    graph: Option<String>,
+}
+
+impl Source {
+    /// `plan` writes its commands for a single file. This lets them take the joined picture and sound instead.
+    fn feed(&self, args: Vec<String>) -> Vec<String> {
+        let Some(graph) = &self.graph else { return args };
+        let mut graph = graph.clone();
+        let mut out: Vec<String> = vec![];
+        let mut args = args.into_iter();
+        let mut now = 'v';
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "-map" => {
+                    // `joined` numbers the picture 0 and the sound 1.
+                    now = if args.next().as_deref() == Some("0:0") { 'v' } else { 'a' };
+                    out.extend(["-map".into(), format!("[{now}]")]);
+                }
+                "-vf" | "-filter:a:0" => {
+                    graph += &format!(";[{now}]{}[{now}2]", args.next().unwrap_or_default());
+                    let label = format!("[{now}]");
+                    out.iter_mut().filter(|o| **o == label).for_each(|o| *o = format!("[{now}2]"));
+                }
+                _ => out.push(arg),
+            }
+        }
+        // The first file's title and chapters are not those of the whole.
+        [vec!["-filter_complex".into(), graph, "-map_metadata".into(), "-1".into(), "-map_chapters".into(), "-1".into()], out].concat()
+    }
+}
+
+/// Plays several files one after another, as if they were one: what that file is like, and the
+/// filters that make it. Everything gets the size of the largest picture, with black around what
+/// has another shape. Files without a picture or a sound get black or silence.
+fn join(all: &[Media], with_video: bool) -> (Media, String) {
+    let pixels = |s: &Stream| s.seen().0 * s.seen().1;
+    let videos: Vec<_> = all.iter().filter_map(Media::video).filter(|_| with_video).collect();
+    let sounds: Vec<_> = all.iter().filter_map(Media::sound).collect();
+    let largest = videos.iter().copied().reduce(|a, b| if pixels(b) > pixels(a) { b } else { a });
+    let even = |n: f64| (n / 2.0).round().max(1.0) * 2.0;
+    let (w, h) = largest.map_or((0.0, 0.0), |v| (even(v.seen().0), even(v.seen().1)));
+    let fps = videos.iter().map(|v| v.fps).fold(1.0, f64::max).min(60.0);
+    let whole = fps.round();
+    // 29.97 and its family are written as a fraction, so that long videos stay in time.
+    let rate = if (fps - whole * 1000.0 / 1001.0).abs() < 0.005 { format!("{}/1001", whole * 1000.0) } else if whole >= 20.0 { whole.to_string() } else { format!("{fps:.3}") };
+    let hz = sounds.first().map_or(48_000, |a| a.sample_rate);
+    let hz = if hz > 0 && sounds.iter().all(|a| a.sample_rate == hz) { hz } else { 48_000 };
+    let (channels, layout) = if !sounds.is_empty() && sounds.iter().all(|a| a.channels >= 6) { (6, "5.1") } else { (2, "stereo") };
+
+    let mut graph = String::new();
+    let mut order = String::new();
+    for (i, m) in all.iter().enumerate() {
+        let lasts = m.duration;
+        if largest.is_some() {
+            graph += &match m.video() {
+                Some(v) => format!(
+                    "[{i}:{}]{}scale=iw*sar:ih,scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate}:start_time=0,format=yuv420p[v{i}];",
+                    v.index, colours(v)
+                ),
+                None => format!("color=black:s={w}x{h}:r={rate}:d={lasts:.3},setsar=1,format=yuv420p[v{i}];"),
+            };
+            order += &format!("[v{i}]");
+        }
+        if !sounds.is_empty() {
+            graph += &match m.sound() {
+                Some(a) => format!("[{i}:{}]aresample={hz}:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts={layout}[a{i}];", a.index),
+                None => format!("anullsrc=r={hz}:cl={layout},atrim=duration={lasts:.3},aformat=sample_fmts=fltp[a{i}];"),
+            };
+            order += &format!("[a{i}]");
+        }
+    }
+    let (v, a) = (usize::from(largest.is_some()), usize::from(!sounds.is_empty()));
+    graph += &format!("{order}concat=n={}:v={v}:a={a}{}{}", all.len(), if v == 1 { "[v]" } else { "" }, if a == 1 { "[a]" } else { "" });
+
+    let mut streams = vec![];
+    if v == 1 {
+        // The file with the best picture decides how much is worth spending.
+        let rates = all.iter().filter_map(|m| m.video().map(|s| (if s.bitrate > 0.0 { s.bitrate } else { m.bitrate }, s.codec.as_str())));
+        let best = rates.reduce(|a, b| if b.0 * room(b.1) > a.0 * room(a.1) { b } else { a }).unwrap_or_default();
+        streams.push(Stream { kind: "video".into(), codec: best.1.into(), bitrate: best.0, width: w, height: h, fps, dot: 1.0, ..Stream::default() });
+    }
+    if a == 1 {
+        let bits = sounds.iter().map(|a| a.bits).max().unwrap_or(0);
+        streams.push(Stream { index: 1, kind: "audio".into(), channels, bits, sample_rate: hz, ..Stream::default() });
+    }
+    (Media { duration: all.iter().map(|m| m.duration).sum(), start: 0.0, bitrate: 0.0, streams }, graph)
+}
+
+/// Whether the files are so alike that they can be joined as they are.
+fn alike(all: &[Media], wanted: &Wanted) -> bool {
+    let first = &all[0];
+    let Some(v) = first.video() else { return false };
+    let kin = |m: &Media| (m.video().map(|s| s.kin.clone()), m.sound().map(|s| s.kin.clone()));
+    let (w, h) = v.seen();
+    wanted.format.is_video()
+        && wanted.quality != Level::Small
+        && wanted.sound != Level::Small
+        && wanted.height.is_none_or(|most| most >= w.min(h))
+        && wanted.format.holds_picture(v)
+        && first.sound().is_none_or(|a| wanted.format.holds_sound(a))
+        && all.iter().all(|m| kin(m) == kin(first))
+}
+
 /// Reads one line of what ffmpeg says while it works.
 #[derive(Default)]
 struct Meter {
@@ -428,6 +584,10 @@ fn free_name(folder: &Path, stem: &str, extension: &str) -> PathBuf {
     file
 }
 
+fn size(file: &Path) -> f64 {
+    file.metadata().map_or(0.0, |m| m.len() as f64)
+}
+
 pub struct Converter {
     tools: PathBuf,
     job: Job,
@@ -450,7 +610,7 @@ impl Converter {
         if !file.is_file() {
             return Err(Failure::new("The file was deleted or moved."));
         }
-        let mut args: Vec<OsString> = ["-v", "error", "-show_streams", "-show_format", "-of", "json"].map(Into::into).into();
+        let mut args: Vec<OsString> = ["-v", "error", "-show_streams", "-show_format", "-show_data_hash", "md5", "-of", "json"].map(Into::into).into();
         args.push(file.into());
         let mut json = String::new();
         job.run(&self.tools.join("ffprobe.exe"), &args, |line| json.push_str(line)).map_err(|e| match e {
@@ -463,7 +623,8 @@ impl Converter {
     pub fn convert(&self, file: &Path, wanted: &Wanted, folder: &Path, on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
         let media = self.look(file)?;
         let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-        self.save(folder, &stem, wanted.format.extension(), |part| self.make(file, &media, wanted, None, part, on_progress))
+        let source = Source { input: vec!["-i".into(), file.into()], bytes: size(file), media, can_copy: true, skip: None, graph: None };
+        self.save(folder, &stem, wanted.format.extension(), |part| self.make(&source, wanted, part, on_progress))
     }
 
     /// Lets `make` write an unfinished file, and gives it its real name when that worked.
@@ -482,12 +643,12 @@ impl Converter {
     pub fn details(&self, file: &Path) -> Result<Details, Failure> {
         let media = self.look_with(&self.preview.lock().unwrap(), file)?;
         if media.duration <= 0.0 {
-            return Err(Failure::new("This file does not say how long it is, so it cannot be cut."));
+            return Err(Failure::new("This file does not say how long it is, so it cannot be cut or merged."));
         }
         if !media.streams.iter().any(|s| s.kind == "audio" || (s.kind == "video" && !s.cover)) {
             return Err(Failure::new("This is not a video or audio file, or it is damaged."));
         }
-        Ok(Details { duration: media.duration, video: media.has_video() })
+        Ok(Details { duration: media.duration, video: media.has_video(), sound: media.sound().is_some() })
     }
 
     /// One picture of the video as a JPEG, for videos that the page cannot play.
@@ -546,7 +707,9 @@ impl Converter {
             // would otherwise begin at the next full picture.
             let enter = (full - 1.0).max(0.0);
             let media = Media { duration: end - start, ..media };
-            return self.save(folder, &stem, format.extension(), |to| self.make(file, &media, &wanted, Some((enter, start - enter)), to, on_progress));
+            let input = vec!["-fflags".into(), "+genpts".into(), "-ss".into(), format!("{enter:.3}").into(), "-i".into(), file.into()];
+            let source = Source { input, bytes: size(file), media, can_copy: false, skip: Some(start - enter), graph: None };
+            return self.save(folder, &stem, format.extension(), |to| self.make(&source, &wanted, to, on_progress));
         }
 
         // Matroska holds nearly everything, for kinds of files that cannot be written.
@@ -555,7 +718,8 @@ impl Converter {
             self.save(folder, &stem, extension, |to| {
                 // A hair earlier, so that rounding does not leave out the full picture itself.
                 let from = (start - 0.002).max(0.0);
-                self.run(file, Some((from, Some(end - from))), &copy_plan(&media, extension), to, end - start, &mut on_progress)
+                let times = ["-fflags", "+genpts", "-ss", &format!("{from:.3}"), "-t", &format!("{:.3}", end - from), "-i"].map(Into::into);
+                self.run(&[&times[..], &[file.into()]].concat(), &copy_plan(&media, extension), to, end - start, &mut on_progress)
             })
         };
         match copy(&extension) {
@@ -564,16 +728,69 @@ impl Converter {
         }
     }
 
-    /// Runs ffmpeg once. `cut` is where to enter the file and how much to read.
-    fn run(&self, file: &Path, cut: Option<(f64, Option<f64>)>, args: &[String], to: &Path, duration: f64, mut on_progress: impl FnMut(Progress)) -> Result<(), Failure> {
-        let mut all: Vec<OsString> = ["-v", "error", "-nostdin", "-y", "-progress", "pipe:1"].map(Into::into).into();
-        if let Some((start, length)) = cut {
-            all.extend(["-fflags".into(), "+genpts".into(), "-ss".into(), format!("{start:.3}").into()]);
-            if let Some(length) = length {
-                all.extend(["-t".into(), format!("{length:.3}").into()]);
+    /// Joins files into one, in this order.
+    pub fn merge(&self, files: &[PathBuf], wanted: &Wanted, folder: &Path, mut on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
+        if files.len() < 2 {
+            return Err(Failure::new("Merging needs at least two files."));
+        }
+        let all = files.iter().map(|f| self.look(f)).collect::<Result<Vec<_>, _>>()?;
+        if all.iter().any(|m| m.duration <= 0.0) {
+            return Err(Failure::new("This file does not say how long it is, so it cannot be cut or merged."));
+        }
+        let video = wanted.format.is_video();
+        if video && !all.iter().any(Media::has_video) {
+            return Err(Failure::new("None of these files has video. Choose an audio format."));
+        }
+        if !video && all.iter().any(|m| m.sound().is_none()) {
+            return Err(Failure::new("One of these files has no sound."));
+        }
+        let extension = wanted.format.extension();
+        let stem = format!("{} merged", files[0].file_stem().unwrap_or_default().to_string_lossy());
+        let bytes = files.iter().map(|f| size(f)).sum();
+
+        if alike(&all, wanted) && wanted.fit.is_none_or(|mb| bytes < mb * 1e6 * 0.98) {
+            match self.save(folder, &stem, extension, |to| self.join_copies(files, &all, extension, to, &mut on_progress)) {
+                Err(e) if !e.cancelled && e.error != "The disk is full." => {}
+                result => return result,
             }
         }
-        all.extend(["-i".into(), file.into()]);
+        let (media, graph) = join(&all, video);
+        let input: Vec<OsString> = files.iter().flat_map(|f| ["-i".into(), f.into()]).collect();
+        // Windows does not start a program with a longer command than about 32,000 letters.
+        if input.iter().map(|a| a.len() + 3).sum::<usize>() + graph.len() > 30_000 {
+            return Err(Failure::new("These are too many files to merge at once."));
+        }
+        let source = Source { input, bytes, media, can_copy: false, skip: None, graph: Some(graph) };
+        self.save(folder, &stem, extension, |to| self.make(&source, wanted, to, on_progress))
+    }
+
+    fn join_copies(&self, files: &[PathBuf], all: &[Media], extension: &str, to: &Path, on_progress: impl FnMut(Progress)) -> Result<(), Failure> {
+        let failed = || Failure::new("This file could not be converted. It may be damaged.");
+        let list = std::env::temp_dir().join(format!("MMBasicStudio list {}.txt", std::process::id()));
+        let lines = files.iter().map(|f| format!("file '{}'\n", f.to_string_lossy().replace('\'', "'\\''")));
+        fs::write(&list, lines.collect::<String>()).map_err(|_| failed())?;
+        let input = ["-f", "concat", "-safe", "0", "-i"].map(Into::into);
+        let mut args: Vec<String> = vec![];
+        for s in [all[0].video(), all[0].sound()].into_iter().flatten() {
+            args.extend(["-map".into(), format!("0:{}", s.index)]);
+        }
+        args.extend(["-c", "copy"].map(Into::into));
+        if extension == "mp4" {
+            args.extend(["-movflags", "+faststart"].map(Into::into));
+        }
+        let total: f64 = all.iter().map(|m| m.duration).sum();
+        let run = self.run(&[&input[..], &[list.clone().into()]].concat(), &args, to, total, on_progress);
+        let _ = fs::remove_file(&list);
+        run?;
+        // ffmpeg leaves out what it cannot join without calling that a failure.
+        let made = self.look(to)?.duration;
+        if (made - total).abs() > 0.2 * files.len() as f64 { Err(failed()) } else { Ok(()) }
+    }
+
+    /// Runs ffmpeg once.
+    fn run(&self, input: &[OsString], args: &[String], to: &Path, duration: f64, mut on_progress: impl FnMut(Progress)) -> Result<(), Failure> {
+        let mut all: Vec<OsString> = ["-v", "error", "-nostdin", "-y", "-progress", "pipe:1"].map(Into::into).into();
+        all.extend_from_slice(input);
         all.extend(args.iter().map(Into::into));
         all.push(to.into());
         let mut meter = Meter::default();
@@ -585,21 +802,21 @@ impl Converter {
         Ok(())
     }
 
-    /// `from` is where to enter the file and how much to leave out after that. What follows is as long as `media` says.
-    fn make(&self, file: &Path, media: &Media, wanted: &Wanted, from: Option<(f64, f64)>, part: &Path, mut on_progress: impl FnMut(Progress)) -> Result<(), Failure> {
-        let size = |f: &Path| f.metadata().map_or(0.0, |m| m.len() as f64);
+    /// Makes a new file as long as the source's `media` says, trying again until it fits a size limit.
+    fn make(&self, source: &Source, wanted: &Wanted, part: &Path, mut on_progress: impl FnMut(Progress)) -> Result<(), Failure> {
+        let media = &source.media;
         let limit = wanted.fit.filter(|_| !matches!(wanted.format, Wav | Flac)).map(|mb| mb * 1e6);
         let mut budget = limit.map(|bytes| Budget { bytes, shrink: 1.0 });
         // Copying keeps the size, so with a limit it only helps when the file is small enough already.
-        let mut copy = from.is_none() && limit.is_none_or(|l| size(file) <= l);
+        let mut copy = source.can_copy && limit.is_none_or(|l| source.bytes <= l);
         let mut tries = 0;
         loop {
-            let mut args = plan(media, wanted, copy, budget)?;
-            if let Some((_, skip)) = from {
+            let planned = plan(media, wanted, copy, budget)?;
+            let mut args = source.feed(planned.clone());
+            if let Some(skip) = source.skip {
                 args.extend(["-ss".into(), format!("{skip:.3}"), "-t".into(), format!("{:.3}", media.duration)]);
             }
-            let cut = from.map(|(enter, _)| (enter, None));
-            match self.run(file, cut, &args, part, media.duration, |p| on_progress(Progress { again: tries > 0, ..p })) {
+            match self.run(&source.input, &args, part, media.duration, |p| on_progress(Progress { again: tries > 0, ..p })) {
                 Ok(()) => {
                     let (Some(limit), Some(now)) = (limit, budget.as_mut()) else { return Ok(()) };
                     let made = size(part);
@@ -623,7 +840,7 @@ impl Converter {
                     }
                 }
                 // Some files have parts that cannot be copied into another format. Encoding them again works.
-                Err(e) if copy && !e.cancelled && e.error != "The disk is full." && plan(media, wanted, false, budget)? != args => copy = false,
+                Err(e) if copy && !e.cancelled && e.error != "The disk is full." && plan(media, wanted, false, budget)? != planned => copy = false,
                 Err(e) => return Err(e),
             }
         }
@@ -943,5 +1160,105 @@ mod tests {
             assert_eq!(codecs(&made), codecs(&c.look(&source).unwrap()));
             assert_eq!(file.extension(), source.extension());
         }
+    }
+
+    /// Colours of the picture in the middle at a time, as red, green and blue.
+    fn colour(file: &Path, at: f64) -> [u8; 3] {
+        let out = ffmpeg().args(["-v", "error", "-ss", &at.to_string(), "-i"]).arg(file)
+            .args("-map 0:v:0 -frames:v 1 -vf crop=2:2,scale=1:1,format=rgb24 -f rawvideo -".split(' ')).output().unwrap();
+        out.stdout[..].try_into().unwrap_or_else(|_| panic!("{file:?} at {at}: {}", String::from_utf8_lossy(&out.stderr)))
+    }
+    /// How loud a second of the file is, in decibels.
+    fn loudness(file: &Path, at: f64) -> f64 {
+        let out = ffmpeg().args(["-ss", &at.to_string(), "-t", "0.6", "-i"]).arg(file).args(["-vn", "-af", "volumedetect", "-f", "null", "-"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stderr).into_owned();
+        text.split("mean_volume: ").nth(1).and_then(|t| t.split(' ').next()).and_then(|t| t.parse().ok()).unwrap_or(-91.0)
+    }
+    fn is(found: [u8; 3], wanted: [u8; 3]) -> bool {
+        found.iter().zip(wanted).all(|(a, b)| a.abs_diff(b) < 40)
+    }
+    const RED: [u8; 3] = [255, 0, 0];
+    const BLUE: [u8; 3] = [0, 0, 255];
+    const LIME: [u8; 3] = [0, 255, 0];
+    const BLACK: [u8; 3] = [0, 0, 0];
+
+    #[test]
+    fn merges_files_of_every_kind() {
+        let place = Place::new("merge");
+        let c = Converter::new(tools());
+        let files = [
+            // An apostrophe, a phone video lying down, no sound, sound only, and another rate and shape.
+            place.make("it's red.mp4", "-f lavfi -i color=red:s=640x360:r=30:d=2 -f lavfi -i sine=d=2 -c:v libopenh264 -c:a aac"),
+            place.make("tall blue.mkv", "-f lavfi -i color=blue:s=360x640:r=25:d=2 -c:v mpeg4 -b:v 1M"),
+            place.make("song.mp3", "-f lavfi -i sine=d=2:r=22050 -ac 1"),
+            place.make("lime.webm", "-f lavfi -i color=lime:s=320x240:r=60000/1001:d=2 -f lavfi -i sine=d=2 -c:v libvpx-vp9 -cpu-used 8 -deadline realtime -c:a libopus"),
+        ];
+        for format in [Mp4, Mkv, Webm] {
+            let mut last = None;
+            let file = c.merge(&files, &ask(format), &place.out(), |p| last = p.percent).unwrap_or_else(|e| panic!("{format:?}: {}", e.error));
+            let made = c.look(&file).unwrap();
+            assert_eq!(file.file_stem().unwrap(), "it's red merged");
+            assert!((made.duration - 8.0).abs() < 0.2 && last.unwrap() > 90.0, "{format:?} lasts {}", made.duration);
+            assert_eq!((made.streams.len(), made.streams[0].width, made.streams[0].height), (2, 640.0, 360.0));
+            for (at, wanted) in [(1.0, RED), (3.0, BLUE), (5.0, BLACK), (7.0, LIME)] {
+                assert!(is(colour(&file, at), wanted), "{format:?} at {at}: {:?}", colour(&file, at));
+            }
+            for (at, sound) in [(1.0, true), (3.0, false), (5.0, true), (7.0, true)] {
+                assert_eq!(loudness(&file, at) > -40.0, sound, "{format:?} at {at}: {}", loudness(&file, at));
+            }
+        }
+        // The other way round, and smaller.
+        let back: Vec<_> = files.iter().rev().cloned().collect();
+        let file = c.merge(&back, &Wanted { height: Some(240.0), ..ask(Mp4) }, &place.out(), |_| {}).unwrap();
+        assert!(is(colour(&file, 1.0), LIME) && is(colour(&file, 7.0), RED));
+        let made = c.look(&file).unwrap();
+        // Two pictures are equally large, so the first of them decides the shape: the tall one.
+        assert_eq!((made.streams[0].width, made.streams[0].height), (240.0, 426.0));
+        // A size limit.
+        let file = c.merge(&files, &Wanted { fit: Some(0.2), ..ask(Mp4) }, &place.out(), |_| {}).unwrap();
+        assert!(bytes(&file) <= 200_000);
+
+        let error = |files: &[PathBuf], format| c.merge(files, &ask(format), &place.out(), |_| {}).unwrap_err().error;
+        assert_eq!(error(&files, Mp3), "One of these files has no sound.");
+        assert_eq!(error(&[files[2].clone(), files[2].clone()], Mp4), "None of these files has video. Choose an audio format.");
+        assert_eq!(error(&files[..1], Mp4), "Merging needs at least two files.");
+        for format in [Mp3, M4a, Wav, Flac] {
+            let file = c.merge(&[files[0].clone(), files[2].clone(), files[3].clone()], &ask(format), &place.out(), |_| {}).unwrap_or_else(|e| panic!("{format:?}: {}", e.error));
+            let made = c.look(&file).unwrap();
+            assert!((made.duration - 6.0).abs() < 0.2 && made.streams.len() == 1, "{format:?} lasts {}", made.duration);
+        }
+        assert!(!fs::read_dir(place.out()).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().contains("unfinished")));
+    }
+
+    #[test]
+    fn merges_alike_files_as_they_are() {
+        let place = Place::new("alike");
+        let c = Converter::new(tools());
+        let clip = |name: &str, colour: &str| place.make(name, &format!("-f lavfi -i color={colour}:s=640x360:r=30:d=2 -f lavfi -i sine=d=2 -c:v libopenh264 -b:v 1M -c:a aac"));
+        let turn = |file: &Path| {
+            let turned = file.with_extension("turned.mp4");
+            assert!(ffmpeg().args(["-v", "error", "-y", "-display_rotation", "90", "-i"]).arg(file).args(["-c", "copy"]).arg(&turned).status().unwrap().success());
+            turned
+        };
+        let (red, blue) = (clip("it's red.mp4", "red"), clip("أزرق.mp4", "blue"));
+        let look = |f: &Path| c.look(f).unwrap();
+        assert!(alike(&[look(&red), look(&blue)], &ask(Mp4)));
+        assert!(!alike(&[look(&red), look(&blue)], &ask(Webm)));
+        assert!(!alike(&[look(&red), look(&turn(&blue))], &ask(Mp4)));
+        let small = c.convert(&blue, &Wanted { height: Some(240.0), ..ask(Mp4) }, &place.out(), |_| {}).unwrap();
+        assert!(!alike(&[look(&red), look(&small)], &ask(Mp4)));
+
+        // Called directly, so that a failure is not hidden by encoding instead.
+        let files = [red.clone(), blue.clone(), red.clone()];
+        let all: Vec<_> = files.iter().map(|f| look(f)).collect();
+        let direct = place.0.join("direct.mp4");
+        c.join_copies(&files, &all, "mp4", &direct, |_| {}).unwrap();
+        for file in [direct, c.merge(&files, &ask(Mkv), &place.out(), |_| {}).unwrap()] {
+            assert!((look(&file).duration - 6.0).abs() < 0.2);
+            assert!(is(colour(&file, 1.0), RED) && is(colour(&file, 3.0), BLUE) && is(colour(&file, 5.0), RED), "{file:?}");
+        }
+        // Phone videos stay the right way up.
+        let file = c.merge(&[turn(&red), turn(&blue)], &ask(Mp4), &place.out(), |_| {}).unwrap();
+        assert_eq!(look(&file).video().unwrap().seen(), (360.0, 640.0));
     }
 }

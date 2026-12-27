@@ -57,6 +57,12 @@ fn cut(file: PathBuf, part: Part, app: AppHandle, shared: State<Shared>) -> Resu
     keep(shared.converter.cut(&file, &part, &folder, tell(&app))?, &shared)
 }
 
+#[tauri::command(async)]
+fn merge(files: Vec<PathBuf>, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
+    let folder = save_folder(&app, &shared);
+    keep(shared.converter.merge(&files, &wanted, &folder, tell(&app))?, &shared)
+}
+
 fn tell(app: &AppHandle) -> impl FnMut(Progress) + '_ {
     |p| {
         let _ = app.emit("progress", p);
@@ -148,7 +154,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            choose_files, convert, cut, details, still, cancel, folder, choose_folder, open_folder, show_file, settings, set_setting
+            choose_files, convert, cut, merge, details, still, cancel, folder, choose_folder, open_folder, show_file, settings, set_setting
         ])
         .on_window_event(|window, event| {
             // Do not leave a conversion running after the window is gone.

@@ -41,3 +41,18 @@ header h1 { margin: 0; }
 #seek::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border: 2px solid var(--panel); border-radius: 50%; background: var(--text); }
 #marks { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 #cut .error { color: var(--error); }
+
+#merge { counter-reset: place; }
+#merge h2 { margin: 0; }
+#merge > p { margin-top: 12px; }
+#order { list-style: none; margin: 12px 0 0; padding: 0; border-bottom: 1px solid var(--line); }
+#order .item { grid-template-columns: 24px 1fr auto; counter-increment: place; }
+#order .item::before { content: counter(place); grid-row: 1 / span 2; color: var(--muted); font-variant-numeric: tabular-nums; }
+#order .name, #order .state { grid-column: 2; }
+#order .actions { display: flex; gap: 8px; grid-column: 3; }
+#order button { height: 32px; min-width: 32px; padding: 0 10px; font-size: 13px; }
+#merge .row { gap: 12px; }
+#mergeSaveBtn { min-width: 140px; }
+#mergeNote, #total { font-size: 13px; font-variant-numeric: tabular-nums; }
+#merge > .row:last-of-type { margin-top: 16px; }
+#merge .error { color: var(--error); }
