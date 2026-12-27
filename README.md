@@ -1,0 +1,33 @@
+<img src="icon.svg" alt="MMBasicStudio icon" width="96" height="96">
+
+# MMBasicStudio
+
+Convert, cut and merge video and audio files, on Windows. Free, in English and Arabic.
+
+There is no public release yet. What is planned is in the [roadmap](ROADMAP.md).
+
+## What it does
+
+- **Convert** to MP4, MKV, WebM, MP3, M4A, WAV or FLAC, many files one after another
+- Choose the quality and the picture size, or make the file fit in a size you type
+- **Cut** a part out of a video or audio file: play it, mark the start and the end, save
+- **Merge** several files into one, in the order you choose, even when they are of different kinds
+- Copies without losing quality when the file allows it
+- Light and dark theme
+
+Your own files are never changed. Every result is a new file.
+
+## Installing
+
+Run `MMBasicStudio-Setup-….exe` (about 50 MB). MMBasicStudio needs Windows 10 or 11 (64-bit) and no administrator password.
+
+Windows may show **"Windows protected your PC"**. It does that for every app it doesn't know yet, and MMBasicStudio has no paid certificate that tells Windows who made it. To go on:
+
+1. Click **More info**.
+2. Click **Run anyway**.
+
+To update, run the new setup over the old one. Your settings stay.
+
+## Please note
+
+MMBasicStudio uses [FFmpeg](https://ffmpeg.org) and [Tauri](https://github.com/tauri-apps/tauri). Their licenses are in the `licenses` folder where MMBasicStudio is installed.
