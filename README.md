@@ -12,6 +12,7 @@ There is no public release yet. What is planned is in the [roadmap](ROADMAP.md).
 - Choose the quality and the picture size, or make the file fit in a size you type
 - **Cut** a part out of a video or audio file: play it, mark the start and the end, save
 - **Merge** several files into one, in the order you choose, even when they are of different kinds
+- **Edit** the picture: rotate, flip and crop it, or change the speed
 - Copies without losing quality when the file allows it
 - Light and dark theme
 

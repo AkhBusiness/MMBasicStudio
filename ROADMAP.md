@@ -9,8 +9,8 @@ A simple app to convert, cut and merge video and audio. Fixes in between raise t
 | 0.2.0 | Quality and size: High, Normal or Small; picture size (1080p, 720p...); sound quality; "make it fit in ... MB" | Done |
 | 0.3.0 | Cut: watch the video, mark the start and end, save the part | Done |
 | 0.4.0 | Merge: put several files in order and join them into one | Done |
-| 0.5.0 | Picture fixes: rotate, flip, crop, change the speed | Next |
-| 0.6.0 | Sound: volume, make loudness even, remove the sound, replace it or add music | Planned |
+| 0.5.0 | Picture fixes: rotate, flip, crop, change the speed | Done |
+| 0.6.0 | Sound: volume, make loudness even, remove the sound, replace it or add music | Next |
 | 0.7.0 | Subtitles: add a subtitle file to a video, burn it into the picture, or save it out | Planned |
 | 0.8.0 | More formats: AVI, MOV, WMV, GIF, OGG, OPUS, WMA and AAC, and smaller H.265 video | Planned |
 | 0.9.0 | Speed and comfort: use the graphics card, keep the list after closing, notice when finished, notice about new versions | Planned |

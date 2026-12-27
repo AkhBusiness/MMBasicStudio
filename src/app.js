@@ -65,7 +65,7 @@ const dot = () => (language === 'ar' ? ' \u200f· ' : ' · ')
 
 // States: ready, waiting, active, done, failed, cancelled
 const BUTTONS = {
-  ready: [['Cut', (file) => openCut(file.path)], ['Remove', remove]],
+  ready: [['Cut', (file) => openCut(file.path)], ['Edit', (file) => openEdit(file.path)], ['Remove', remove]],
   waiting: [['Remove', remove]],
   active: [['Cancel', cancel]],
   done: [['Show in folder', show], ['Remove', remove]],
@@ -77,7 +77,7 @@ function add(paths) {
   say('')
   for (const path of paths) {
     // A file that is still to be converted is not added twice.
-    if (files.some((f) => f.path === path && !f.part && !f.merge && ['ready', 'waiting', 'active'].includes(f.state))) continue
+    if (files.some((f) => f.path === path && !isJob(f) && ['ready', 'waiting', 'active'].includes(f.state))) continue
     setState(newFile(path), 'ready')
   }
 }
@@ -95,24 +95,23 @@ function newFile(path) {
   return file
 }
 
-function addPart(path, part) {
-  const file = newFile(path)
-  file.part = part
+// Something made on another screen. These do not follow what is chosen on the main one.
+const isJob = (file) => file.part || file.merge || file.fix
+function addJob(path, job) {
+  const file = Object.assign(newFile(path), job)
   setState(file, 'waiting')
   file.row.scrollIntoView({ block: 'nearest' })
   work()
+  return file
 }
+const addPart = (path, part) => addJob(path, { part })
+const addEdit = (path, fix, now) => addJob(path, { fix, wanted: now })
 
 // "first.mp4 + 2" for a merge of three files. `now` is what was chosen for the new file.
 function addMerge(paths, now) {
-  const file = newFile(paths[0])
-  file.merge = paths
-  file.wanted = now
+  const file = addJob(paths[0], { merge: paths, wanted: now })
   file.label.textContent += ` + ${paths.length - 1}`
   file.label.title = paths.join('\n')
-  setState(file, 'waiting')
-  file.row.scrollIntoView({ block: 'nearest' })
-  work()
 }
 
 function describe(file) {
@@ -130,7 +129,7 @@ function describeState(file) {
       const p = file.progress
       if (!p) return t('Starting...')
       return [
-        p.again ? t('Making it smaller') : file.part ? t('Cutting') : file.merge ? t('Merging') : t('Converting to {format}', { format }),
+        p.again ? t('Making it smaller') : file.part ? t('Cutting') : file.merge ? t('Merging') : file.fix ? t('Saving changes') : t('Converting to {format}', { format }),
         p.percent !== null && `${Math.floor(p.percent)}%`,
         p.eta !== null && t('{time} left', { time: clock(p.eta) })
       ].filter(Boolean).join(dot())
@@ -185,7 +184,7 @@ function cancel(file) {
   window.api.cancel()
 }
 function retry(file) {
-  if (!file.part && !file.merge) {
+  if (!isJob(file)) {
     const now = wanted()
     if (!now) return
     file.wanted = now
@@ -208,7 +207,7 @@ async function work() {
     setState(file, 'active')
     // The save folder may have been deleted or unplugged. The app then uses Videos, so show that.
     showFolder(await window.api.folder())
-    const r = file.stop ? { cancelled: true } : await (file.part ? window.api.cut(file.path, file.part) : file.merge ? window.api.merge(file.merge, file.wanted) : window.api.convert(file.path, file.wanted))
+    const r = file.stop ? { cancelled: true } : await (file.part ? window.api.cut(file.path, file.part) : file.merge ? window.api.merge(file.merge, file.wanted) : file.fix ? window.api.edit(file.path, file.fix, file.wanted) : window.api.convert(file.path, file.wanted))
     file.stop = false
     if (r.cancelled) setState(file, 'cancelled')
     else if (r.error) {
@@ -273,6 +272,7 @@ function setLanguage(code) {
   $('message').textContent = t(message)
   showChoices()
   showCut()
+  showEdit()
   showMerge()
   files.forEach(showFile)
 }
@@ -294,5 +294,5 @@ async function start() {
   setLanguage(known ?? (navigator.language.startsWith('ar') ? 'ar' : 'en'))
   showFolder(await window.api.folder())
 }
-// cut.js and merge.js have to be there first.
+// The other screens have to be there first.
 addEventListener('DOMContentLoaded', start)

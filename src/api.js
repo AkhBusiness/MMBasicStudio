@@ -10,6 +10,7 @@ window.api = {
   chooseFiles: () => call('choose_files'),
   convert: (file, wanted) => call('convert', { file, wanted }),
   cut: (file, part) => call('cut', { file, part }),
+  edit: (file, fix, wanted) => call('edit', { file, fix, wanted }),
   merge: (files, wanted) => call('merge', { files, wanted }),
   details: (file) => call('details', { file }),
   still: (file, at) => call('still', { file, at }),

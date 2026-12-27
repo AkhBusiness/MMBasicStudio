@@ -27,20 +27,20 @@ header h1 { margin: 0; }
 .item .actions { grid-column: 2; grid-row: 1 / span 2; }
 .item progress { grid-column: 1 / -1; margin: 6px 0 0; }
 
-#cut { display: flex; flex-direction: column; gap: 14px; }
-#cut .name { flex: 1; margin: 0; }
+#cut, #edit { display: flex; flex-direction: column; gap: 14px; }
+#cut .name, #edit .name { flex: 1; margin: 0; }
 /* The picture takes the room that is left, so that everything fits in the window. */
-#screen { flex: 1 1 0; min-height: 160px; display: flex; justify-content: center; background: #000; border-radius: 8px; overflow: hidden; }
+#screen, #editScreen { flex: 1 1 0; min-height: 160px; display: flex; justify-content: center; background: #000; border-radius: 8px; overflow: hidden; }
 #screen video, #screen img { width: 100%; height: 100%; object-fit: contain; }
-#cutNote, #now, #length { font-size: 13px; font-variant-numeric: tabular-nums; }
-#line { position: relative; height: 24px; }
+#cutNote, #now, #length, #editNote, #editNow, #editFacts, #editFormat, #tools p { font-size: 13px; font-variant-numeric: tabular-nums; }
+.line { position: relative; height: 24px; }
 /* The middle of the slider's button travels from 8px to the width minus 8px. */
-#track { position: absolute; inset: 9px 8px; border-radius: 3px; background: var(--line); }
+.track { position: absolute; inset: 9px 8px; border-radius: 3px; background: var(--line); }
 #marked { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--accent); }
-#seek { position: absolute; inset: 0; width: 100%; height: 24px; margin: 0; padding: 0; border: 0; background: none; appearance: none; cursor: pointer; }
-#seek::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border: 2px solid var(--panel); border-radius: 50%; background: var(--text); }
+.seek { position: absolute; inset: 0; width: 100%; height: 24px; margin: 0; padding: 0; border: 0; background: none; appearance: none; cursor: pointer; }
+.seek::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border: 2px solid var(--panel); border-radius: 50%; background: var(--text); }
 #marks { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-#cut .error { color: var(--error); }
+#cut .error, #edit .error { color: var(--error); }
 
 #merge { counter-reset: place; }
 #merge h2 { margin: 0; }
@@ -56,3 +56,28 @@ header h1 { margin: 0; }
 #mergeNote, #total { font-size: 13px; font-variant-numeric: tabular-nums; }
 #merge > .row:last-of-type { margin-top: 16px; }
 #merge .error { color: var(--error); }
+
+#editScreen { align-items: center; min-height: 180px; }
+#frame { position: relative; flex: none; overflow: hidden; }
+#frame video, #frame img { position: absolute; left: 50%; top: 50%; max-width: none; }
+/* What is left out is dark. */
+#crop { position: absolute; border: 2px solid var(--accent); box-shadow: 0 0 0 9999px rgb(0 0 0 / .65); cursor: move; touch-action: none; }
+#crop:focus-visible { outline-offset: -5px; }
+#crop i { position: absolute; width: 18px; height: 18px; }
+#crop i[data-sides="n"], #crop i[data-sides="s"] { left: 18px; right: 18px; width: auto; height: 12px; cursor: ns-resize; }
+#crop i[data-sides="w"], #crop i[data-sides="e"] { top: 18px; bottom: 18px; height: auto; width: 12px; cursor: ew-resize; }
+#crop i[data-sides*="n"] { top: -2px; }
+#crop i[data-sides*="s"] { bottom: -2px; }
+#crop i[data-sides*="w"] { left: -2px; }
+#crop i[data-sides*="e"] { right: -2px; }
+#crop i[data-sides="nw"], #crop i[data-sides="se"] { cursor: nwse-resize; }
+#crop i[data-sides="ne"], #crop i[data-sides="sw"] { cursor: nesw-resize; }
+#crop i[data-sides="nw"] { border-top: 5px solid var(--accent); border-left: 5px solid var(--accent); }
+#crop i[data-sides="ne"] { border-top: 5px solid var(--accent); border-right: 5px solid var(--accent); }
+#crop i[data-sides="sw"] { border-bottom: 5px solid var(--accent); border-left: 5px solid var(--accent); }
+#crop i[data-sides="se"] { border-bottom: 5px solid var(--accent); border-right: 5px solid var(--accent); }
+#tools .row { flex-wrap: wrap; }
+#tools p { margin-top: 6px; }
+#edit label { margin: 0; }
+#speed { flex: 0 1 140px; }
+#editSaveBtn { min-width: 100px; }

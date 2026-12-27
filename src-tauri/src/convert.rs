@@ -139,6 +139,8 @@ struct Media {
     start: f64,
     bitrate: f64,
     streams: Vec<Stream>,
+    /// Changes to make to it.
+    fix: Fix,
 }
 
 impl Media {
@@ -187,7 +189,7 @@ fn parse(json: &str) -> Media {
             cover: number(&s["disposition"]["attached_pic"]) == 1.0,
         }
     });
-    Media { duration: number(&all["format"]["duration"]), start: number(&all["format"]["start_time"]), bitrate: number(&all["format"]["bit_rate"]), streams: streams.collect() }
+    Media { duration: number(&all["format"]["duration"]), start: number(&all["format"]["start_time"]), bitrate: number(&all["format"]["bit_rate"]), streams: streams.collect(), fix: Fix::default() }
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -217,12 +219,116 @@ pub struct Part {
     pub end: f64,
 }
 
-/// What the page needs to know before cutting a file.
+/// A part of the picture, from 0 to 1.
+#[derive(Deserialize, Clone, Copy, Debug)]
+pub struct Crop {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// What to change in the picture, in this order, and how fast to play.
+#[derive(Deserialize, Clone, Copy, Debug)]
+pub struct Fix {
+    /// Quarter turns to the right.
+    pub turns: u8,
+    /// Swaps left and right.
+    pub mirror: bool,
+    /// Swaps top and bottom.
+    pub flip: bool,
+    pub crop: Option<Crop>,
+    /// 2 plays twice as fast.
+    pub speed: f64,
+}
+
+impl Default for Fix {
+    fn default() -> Self {
+        Self { turns: 0, mirror: false, flip: false, crop: None, speed: 1.0 }
+    }
+}
+
+impl Fix {
+    fn picture_stays(&self) -> bool {
+        self.turns % 4 == 0 && !self.mirror && !self.flip && self.crop.is_none() && self.speed == 1.0
+    }
+
+    /// Filters for the picture, each with a comma after it.
+    fn picture(&self, fps: f64) -> String {
+        let mut out = String::new();
+        out += match self.turns % 4 {
+            1 => "transpose=1,",
+            2 => "hflip,vflip,",
+            3 => "transpose=2,",
+            _ => "",
+        };
+        if self.mirror {
+            out += "hflip,";
+        }
+        if self.flip {
+            out += "vflip,";
+        }
+        if let Some(Crop { x, y, w, h }) = self.crop {
+            out += &format!("crop=trunc(iw*{w:.5}/2)*2:trunc(ih*{h:.5}/2)*2:iw*{x:.5}:ih*{y:.5},");
+        }
+        if self.speed != 1.0 {
+            out += &format!("setpts=PTS/{},", self.speed);
+        }
+        if self.speed > 1.0 {
+            // Otherwise twice as fast would also mean twice as many pictures a second.
+            out += &format!("fps={},", rate(fps));
+        }
+        out
+    }
+
+    /// Filters for the sound. The voice keeps its pitch. Large changes sound better in steps.
+    fn sound(&self) -> Option<String> {
+        let mut left = self.speed;
+        let mut steps = vec![];
+        while !(0.5..=2.0).contains(&left) {
+            let step = if left > 2.0 { 2.0 } else { 0.5 };
+            steps.push(step);
+            left /= step;
+        }
+        if left != 1.0 {
+            steps.push(left);
+        }
+        (!steps.is_empty()).then(|| steps.iter().map(|s| format!("atempo={s}")).collect::<Vec<_>>().join(","))
+    }
+
+    /// What the file is like after the changes, for choosing its bitrate.
+    fn apply(self, mut media: Media) -> Result<Media, Failure> {
+        let crop = self.crop.unwrap_or(Crop { x: 0.0, y: 0.0, w: 1.0, h: 1.0 });
+        let sane = |at: f64, size: f64| at >= 0.0 && size > 0.0 && at + size <= 1.001;
+        if !sane(crop.x, crop.w) || !sane(crop.y, crop.h) || !(0.1..=10.0).contains(&self.speed) {
+            return Err(Failure::new("These changes cannot be made to this file."));
+        }
+        let more = self.speed.max(1.0) * crop.w * crop.h;
+        for s in media.streams.iter_mut().filter(|s| s.kind == "video" && !s.cover) {
+            let (w, h) = s.seen();
+            let (w, h) = if self.turns % 2 == 1 { (h, w) } else { (w, h) };
+            (s.width, s.height) = (w * crop.w, h * crop.h);
+            (s.dot, s.turned) = (1.0, false);
+            s.bitrate *= more;
+        }
+        if media.has_video() {
+            media.bitrate *= more;
+        }
+        media.duration /= self.speed;
+        media.fix = self;
+        Ok(media)
+    }
+}
+
+/// What the page needs to know before changing a file.
 #[derive(Serialize, Debug)]
 pub struct Details {
     duration: f64,
     video: bool,
     sound: bool,
+    /// The picture's size as it is seen. 0 without a picture.
+    width: f64,
+    height: f64,
 }
 
 /// A bitrate that looks good in H.264 for this many pixels.
@@ -288,8 +394,10 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
         Some(b) => Some(b.bytes * 8.0 * 0.97 / media.duration),
         None => None,
     };
+    let tempo = media.fix.sound();
+    let copy_sound = copy && tempo.is_none();
     // Sound that is already small enough is not made worse by encoding it once more.
-    let keep_sound = |a: &Stream| copy && (wanted.sound != Level::Small || (a.bitrate > 0.0 && a.bitrate <= sound_bitrate(a, wanted.sound) * 1.1));
+    let keep_sound = |a: &Stream| copy_sound && (wanted.sound != Level::Small || (a.bitrate > 0.0 && a.bitrate <= sound_bitrate(a, wanted.sound) * 1.1));
 
     if !format.is_video() {
         let Some(a) = audio.first() else { return Err(Failure::new("This file has no sound.")) };
@@ -306,12 +414,18 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
         let stereo = if a.channels > 2 { " -ac 2" } else { "" };
         match (format, a.codec.as_str()) {
             (Mp3, "mp3") | (M4a, "aac") if keep_sound(a) => add("-c:a copy"),
-            (M4a, "alac") if copy && wanted.sound == Level::High => add("-c:a copy"),
-            (Flac, "flac") if copy => add("-c:a copy"),
+            (M4a, "alac") if copy_sound && wanted.sound == Level::High => add("-c:a copy"),
+            (Flac, "flac") if copy_sound => add("-c:a copy"),
             (Mp3, _) => add(&format!("-c:a libmp3lame -b:a {rate:.0}{stereo}")),
             (M4a, _) => add(&format!("-c:a aac -b:a {rate:.0}")),
-            (Flac, _) => add("-c:a flac"),
+            (Flac, _) => add(&format!("-c:a flac -filter:a:0 {}", tempo.iter().map(String::as_str).chain([FLAC_BLOCKS]).collect::<Vec<_>>().join(","))),
             _ => add(if a.bits > 16 { "-c:a pcm_s24le" } else { "-c:a pcm_s16le" }),
+        }
+        if let Some(tempo) = tempo {
+            if format != Flac {
+                add(&format!("-filter:a:0 {tempo}"));
+            }
+            add("-map_chapters -1");
         }
         let cover = media.streams.iter().find(|s| s.cover && matches!(s.codec.as_str(), "mjpeg" | "png"));
         if let (Some(c), true, true) = (cover, copy || budget.is_some(), format != Wav) {
@@ -330,6 +444,7 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
 
     add(&format!("-map 0:{}", v.index));
     let keep = copy
+        && media.fix.picture_stays()
         && shrink == 1.0
         && (wanted.quality != Level::Small || budget.is_some())
         && format.holds_picture(v);
@@ -353,7 +468,7 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
         }
         let colours = colours(v);
         let scale = if shrink < 1.0 { format!("round(iw*{shrink}/2)*2:round(ih*{shrink}/2)*2") } else { "trunc(iw/2)*2:trunc(ih/2)*2".into() };
-        add(&format!("-vf {colours}scale={scale},format=yuv420p"));
+        add(&format!("-vf {colours}{}scale={scale},format=yuv420p", media.fix.picture(v.fps)));
         let quality = if left.is_some() { Level::High } else { wanted.quality };
         let rate = video_bitrate(v, shrink, media.bitrate, quality).min(left.unwrap_or(f64::MAX));
         if format == Webm {
@@ -374,11 +489,23 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
         let rate = rate_of(a);
         if format.holds_sound(a) && keep_sound(a) {
             add(&format!("-c:a:{i} copy"));
-        } else if format == Webm {
-            add(&format!("-c:a:{i} libopus -b:a:{i} {rate:.0} -filter:a:{i} aformat=channel_layouts=7.1|5.1|stereo|mono"));
-        } else {
-            add(&format!("-c:a:{i} aac -b:a:{i} {rate:.0}"));
+            continue;
         }
+        let codec = if format == Webm { "libopus" } else { "aac" };
+        add(&format!("-c:a:{i} {codec} -b:a:{i} {rate:.0}"));
+        let layout = (format == Webm).then(|| "aformat=channel_layouts=7.1|5.1|stereo|mono".to_owned());
+        let filters: Vec<_> = tempo.iter().cloned().chain(layout).collect();
+        if !filters.is_empty() {
+            add(&format!("-filter:a:{i} {}", filters.join(",")));
+        }
+    }
+    if format == Mp4 {
+        add("-movflags +faststart");
+    }
+    if tempo.is_some() {
+        // Subtitles and chapters would come at the wrong time.
+        add("-map_chapters -1");
+        return Ok(args);
     }
 
     // Subtitles made of pictures only fit in MKV.
@@ -395,9 +522,6 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
         };
         add(&format!("-map 0:{} -c:s:{count} {codec}", s.index));
         count += 1;
-    }
-    if format == Mp4 {
-        add("-movflags +faststart");
     }
     Ok(args)
 }
@@ -425,7 +549,7 @@ fn copy_plan(media: &Media, extension: &str) -> Vec<String> {
     }
     if extension == "flac" {
         // A copied FLAC would still claim the old length. Encoding FLAC again loses nothing.
-        args.extend(["-c:a", "flac"].map(Into::into));
+        args.extend(["-c:a", "flac", "-filter:a", FLAC_BLOCKS].map(Into::into));
     }
     if matches!(extension, "mp4" | "m4v" | "mov" | "m4a" | "m4b") {
         args.extend(["-movflags", "+faststart"].map(Into::into));
@@ -474,6 +598,19 @@ impl Source {
     }
 }
 
+/// Pictures a second, as ffmpeg wants it.
+fn rate(fps: f64) -> String {
+    let whole = fps.round();
+    // 29.97 and its family are written as a fraction, so that long videos stay in time.
+    if (fps - whole * 1000.0 / 1001.0).abs() < 0.005 {
+        format!("{}/1001", whole * 1000.0)
+    } else if whole >= 20.0 {
+        whole.to_string()
+    } else {
+        format!("{fps:.3}")
+    }
+}
+
 /// Plays several files one after another, as if they were one: what that file is like, and the
 /// filters that make it. Everything gets the size of the largest picture, with black around what
 /// has another shape. Files without a picture or a sound get black or silence.
@@ -485,9 +622,7 @@ fn join(all: &[Media], with_video: bool) -> (Media, String) {
     let even = |n: f64| (n / 2.0).round().max(1.0) * 2.0;
     let (w, h) = largest.map_or((0.0, 0.0), |v| (even(v.seen().0), even(v.seen().1)));
     let fps = videos.iter().map(|v| v.fps).fold(1.0, f64::max).min(60.0);
-    let whole = fps.round();
-    // 29.97 and its family are written as a fraction, so that long videos stay in time.
-    let rate = if (fps - whole * 1000.0 / 1001.0).abs() < 0.005 { format!("{}/1001", whole * 1000.0) } else if whole >= 20.0 { whole.to_string() } else { format!("{fps:.3}") };
+    let rate = rate(fps);
     let hz = sounds.first().map_or(48_000, |a| a.sample_rate);
     let hz = if hz > 0 && sounds.iter().all(|a| a.sample_rate == hz) { hz } else { 48_000 };
     let (channels, layout) = if !sounds.is_empty() && sounds.iter().all(|a| a.channels >= 6) { (6, "5.1") } else { (2, "stereo") };
@@ -528,7 +663,7 @@ fn join(all: &[Media], with_video: bool) -> (Media, String) {
         let bits = sounds.iter().map(|a| a.bits).max().unwrap_or(0);
         streams.push(Stream { index: 1, kind: "audio".into(), channels, bits, sample_rate: hz, ..Stream::default() });
     }
-    (Media { duration: all.iter().map(|m| m.duration).sum(), start: 0.0, bitrate: 0.0, streams }, graph)
+    (Media { duration: all.iter().map(|m| m.duration).sum(), start: 0.0, bitrate: 0.0, streams, fix: Fix::default() }, graph)
 }
 
 /// Whether the files are so alike that they can be joined as they are.
@@ -545,6 +680,9 @@ fn alike(all: &[Media], wanted: &Wanted) -> bool {
         && first.sound().is_none_or(|a| wanted.format.holds_sound(a))
         && all.iter().all(|m| kin(m) == kin(first))
 }
+
+/// The FLAC encoder sizes its blocks after the first piece of sound, and fails when that is tiny.
+const FLAC_BLOCKS: &str = "asetnsamples=4096:p=0";
 
 /// Reads one line of what ffmpeg says while it works.
 #[derive(Default)]
@@ -621,10 +759,19 @@ impl Converter {
     }
 
     pub fn convert(&self, file: &Path, wanted: &Wanted, folder: &Path, on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
-        let media = self.look(file)?;
         let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+        self.convert_as(file, self.look(file)?, wanted, folder, &stem, on_progress)
+    }
+
+    /// Saves a file with its picture or its speed changed.
+    pub fn edit(&self, file: &Path, fix: Fix, wanted: &Wanted, folder: &Path, on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
+        let stem = format!("{} edited", file.file_stem().unwrap_or_default().to_string_lossy());
+        self.convert_as(file, fix.apply(self.look(file)?)?, wanted, folder, &stem, on_progress)
+    }
+
+    fn convert_as(&self, file: &Path, media: Media, wanted: &Wanted, folder: &Path, stem: &str, on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
         let source = Source { input: vec!["-i".into(), file.into()], bytes: size(file), media, can_copy: true, skip: None, graph: None };
-        self.save(folder, &stem, wanted.format.extension(), |part| self.make(&source, wanted, part, on_progress))
+        self.save(folder, stem, wanted.format.extension(), |part| self.make(&source, wanted, part, on_progress))
     }
 
     /// Lets `make` write an unfinished file, and gives it its real name when that worked.
@@ -648,7 +795,8 @@ impl Converter {
         if !media.streams.iter().any(|s| s.kind == "audio" || (s.kind == "video" && !s.cover)) {
             return Err(Failure::new("This is not a video or audio file, or it is damaged."));
         }
-        Ok(Details { duration: media.duration, video: media.has_video(), sound: media.sound().is_some() })
+        let (width, height) = media.video().map_or((0.0, 0.0), Stream::seen);
+        Ok(Details { width, height, duration: media.duration, video: media.has_video(), sound: media.sound().is_some() })
     }
 
     /// One picture of the video as a JPEG, for videos that the page cannot play.
@@ -1159,13 +1307,23 @@ mod tests {
             assert!((made.duration - 3.5).abs() < 0.15, "{file:?} lasts {}", made.duration);
             assert_eq!(codecs(&made), codecs(&c.look(&source).unwrap()));
             assert_eq!(file.extension(), source.extension());
+            // Starts just before the end of a piece of sound, which leaves a tiny first one.
+            if name == "a.flac" {
+                for n in [1, 5, 14] {
+                    let start = (4608.0 * 7.0 - f64::from(n)) / 44_100.0;
+                    c.cut(&source, &Part { start, end: 6.0 }, &place.out(), |_| {}).unwrap();
+                }
+            }
         }
     }
 
     /// Colours of the picture in the middle at a time, as red, green and blue.
     fn colour(file: &Path, at: f64) -> [u8; 3] {
+        colour_at(file, at, "crop=2:2")
+    }
+    fn colour_at(file: &Path, at: f64, crop: &str) -> [u8; 3] {
         let out = ffmpeg().args(["-v", "error", "-ss", &at.to_string(), "-i"]).arg(file)
-            .args("-map 0:v:0 -frames:v 1 -vf crop=2:2,scale=1:1,format=rgb24 -f rawvideo -".split(' ')).output().unwrap();
+            .args(format!("-map 0:v:0 -frames:v 1 -vf {crop},scale=1:1,format=rgb24 -f rawvideo -").split(' ')).output().unwrap();
         out.stdout[..].try_into().unwrap_or_else(|_| panic!("{file:?} at {at}: {}", String::from_utf8_lossy(&out.stderr)))
     }
     /// How loud a second of the file is, in decibels.
@@ -1260,5 +1418,78 @@ mod tests {
         // Phone videos stay the right way up.
         let file = c.merge(&[turn(&red), turn(&blue)], &ask(Mp4), &place.out(), |_| {}).unwrap();
         assert_eq!(look(&file).video().unwrap().seen(), (360.0, 640.0));
+    }
+
+    /// The colours of the four corners: top left, top right, bottom left, bottom right.
+    fn corners(file: &Path) -> String {
+        ["crop=2:2:10:10", "crop=2:2:iw-12:10", "crop=2:2:10:ih-12", "crop=2:2:iw-12:ih-12"].iter().map(|crop| {
+            let found = colour_at(file, 0.5, crop);
+            [('r', RED), ('g', LIME), ('b', BLUE), ('w', [255, 255, 255])].iter().find(|(_, c)| is(found, *c)).map_or('?', |(name, _)| *name)
+        }).collect()
+    }
+
+    #[test]
+    fn fixes_the_picture() {
+        let place = Place::new("fix");
+        let c = Converter::new(tools());
+        let boxes = "color=red:s=640x360:r=25:d=2,drawbox=320:0:320:180:lime:fill,drawbox=0:180:320:180:blue:fill,drawbox=320:180:320:180:white:fill";
+        let film = place.make("film.mp4", &format!("-f lavfi -i {boxes} -f lavfi -i sine=d=2 -c:v libopenh264 -b:v 2M -c:a aac"));
+        assert_eq!(corners(&film), "rgbw");
+        let none = Fix::default();
+        let crop = |x, y, w, h| Some(Crop { x, y, w, h });
+        for (fix, wanted, size) in [
+            (Fix { turns: 1, ..none }, "brwg", (360.0, 640.0)),
+            (Fix { turns: 2, ..none }, "wbgr", (640.0, 360.0)),
+            (Fix { turns: 3, ..none }, "gwrb", (360.0, 640.0)),
+            (Fix { mirror: true, ..none }, "grwb", (640.0, 360.0)),
+            (Fix { flip: true, ..none }, "bwrg", (640.0, 360.0)),
+            // Turned first, then mirrored.
+            (Fix { turns: 1, mirror: true, ..none }, "rbgw", (360.0, 640.0)),
+            (Fix { crop: crop(0.5, 0.0, 0.5, 0.5), ..none }, "gggg", (320.0, 180.0)),
+            // The crop is of the turned picture: its top half is blue and red.
+            (Fix { turns: 1, crop: crop(0.0, 0.0, 1.0, 0.5), ..none }, "brbr", (360.0, 320.0)),
+        ] {
+            let file = c.edit(&film, fix, &ask(Mp4), &place.out(), |_| {}).unwrap_or_else(|e| panic!("{fix:?}: {}", e.error));
+            let made = c.look(&file).unwrap();
+            assert_eq!((corners(&file).as_str(), (made.streams[0].width, made.streams[0].height)), (wanted, size), "{fix:?}");
+            assert!((made.duration - 2.0).abs() < 0.1 && made.streams.len() == 2);
+        }
+        // A phone video: what is seen is turned, not what is saved.
+        let phone = place.0.join("phone.mp4");
+        assert!(ffmpeg().args(["-v", "error", "-y", "-display_rotation", "-90", "-i"]).arg(&film).args(["-c", "copy"]).arg(&phone).status().unwrap().success());
+        let seen = corners(&phone);
+        assert_eq!(seen, "brwg");
+        assert_eq!(c.details(&phone).unwrap().width, 360.0);
+        let file = c.edit(&phone, Fix { turns: 3, ..none }, &ask(Webm), &place.out(), |_| {}).unwrap();
+        assert_eq!(corners(&file), "rgbw");
+        // A smaller picture as well, and a size limit.
+        let file = c.edit(&film, Fix { turns: 1, ..none }, &Wanted { height: Some(180.0), fit: Some(0.1), ..ask(Mkv) }, &place.out(), |_| {}).unwrap();
+        assert!(bytes(&file) < 100_000 && c.look(&file).unwrap().streams[0].width == 180.0);
+        for bad in [Fix { crop: crop(0.6, 0.0, 0.6, 1.0), ..none }, Fix { speed: 0.0, ..none }, Fix { speed: f64::NAN, ..none }] {
+            assert_eq!(c.edit(&film, bad, &ask(Mp4), &place.out(), |_| {}).unwrap_err().error, "These changes cannot be made to this file.");
+        }
+    }
+
+    #[test]
+    fn changes_the_speed() {
+        let place = Place::new("speed");
+        let c = Converter::new(tools());
+        // Red, then blue from second 4. The sound stops there too.
+        let film = place.make("film.mp4", "-f lavfi -i color=red:s=320x240:r=30:d=8,drawbox=0:0:320:240:blue:fill:enable=gte(t\\,4) -f lavfi -i sine=d=4,apad=whole_dur=8 -c:v libopenh264 -c:a aac");
+        let song = place.make("song.mp3", "-f lavfi -i sine=d=4,apad=whole_dur=8");
+        for speed in [0.25, 0.5, 0.75, 1.25, 1.5, 2.0, 4.0] {
+            let fix = Fix { speed, ..Fix::default() };
+            for (source, format) in [(&film, Mp4), (&film, Webm), (&film, Mp3), (&song, Mp3), (&song, Flac)] {
+                let file = c.edit(source, fix, &ask(format), &place.out(), |_| {}).unwrap_or_else(|e| panic!("{speed} {format:?}: {}", e.error));
+                let made = c.look(&file).unwrap();
+                assert!((made.duration - 8.0 / speed).abs() < 0.25, "{speed} {format:?} lasts {}", made.duration);
+                let [before, after] = [2.0, 6.0].map(|t| t / speed);
+                assert!(loudness(&file, before) > -40.0 && loudness(&file, after) < -60.0, "{speed} {format:?}");
+                if format.is_video() {
+                    assert!(is(colour(&file, before), RED) && is(colour(&file, after), BLUE), "{speed} {format:?}");
+                    assert!(made.streams[0].fps < 31.0, "{speed}: {}", made.streams[0].fps);
+                }
+            }
+        }
     }
 }
