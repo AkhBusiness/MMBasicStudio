@@ -2,7 +2,7 @@
 
 mod convert;
 
-use convert::{Converter, Details, Failure, Fix, Part, Progress, Wanted};
+use convert::{Converter, Details, Failure, Fix, Mix, Part, Progress, Wanted};
 use pmm_common::settings::Settings;
 use serde::Serialize;
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
@@ -46,6 +46,12 @@ fn choose_files(window: tauri::WebviewWindow) -> Vec<PathBuf> {
 }
 
 #[tauri::command(async)]
+fn choose_sound(window: tauri::WebviewWindow) -> Option<PathBuf> {
+    let dialog = window.app_handle().dialog().file().set_parent(&window);
+    dialog.add_filter("Video, audio", &KNOWN).add_filter("*.*", &["*"]).blocking_pick_file()?.into_path().ok()
+}
+
+#[tauri::command(async)]
 fn convert(file: PathBuf, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
     let folder = save_folder(&app, &shared);
     keep(shared.converter.convert(&file, &wanted, &folder, tell(&app))?, &shared)
@@ -61,6 +67,12 @@ fn cut(file: PathBuf, part: Part, app: AppHandle, shared: State<Shared>) -> Resu
 fn edit(file: PathBuf, fix: Fix, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
     let folder = save_folder(&app, &shared);
     keep(shared.converter.edit(&file, fix, &wanted, &folder, tell(&app))?, &shared)
+}
+
+#[tauri::command(async)]
+fn sound(file: PathBuf, mix: Mix, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
+    let folder = save_folder(&app, &shared);
+    keep(shared.converter.sound(&file, &mix, &wanted, &folder, tell(&app))?, &shared)
 }
 
 #[tauri::command(async)]
@@ -82,7 +94,7 @@ fn keep(made: PathBuf, shared: &Shared) -> Result<Saved, Failure> {
     Ok(Saved { id: saved.len() - 1, bytes })
 }
 
-/// Looks at a file for the cut and edit screens, and lets the page play it.
+/// Looks at a file for the screens that play it, and lets the page play it.
 #[tauri::command(async)]
 fn details(file: PathBuf, app: AppHandle, shared: State<Shared>) -> Result<Details, Failure> {
     let details = shared.converter.details(&file)?;
@@ -160,7 +172,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            choose_files, convert, cut, edit, merge, details, still, cancel, folder, choose_folder, open_folder, show_file, settings, set_setting
+            choose_files, choose_sound, convert, cut, edit, sound, merge, details, still, cancel, folder, choose_folder, open_folder, show_file, settings, set_setting
         ])
         .on_window_event(|window, event| {
             // Do not leave a conversion running after the window is gone.

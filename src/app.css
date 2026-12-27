@@ -27,12 +27,12 @@ header h1 { margin: 0; }
 .item .actions { grid-column: 2; grid-row: 1 / span 2; }
 .item progress { grid-column: 1 / -1; margin: 6px 0 0; }
 
-#cut, #edit { display: flex; flex-direction: column; gap: 14px; }
-#cut .name, #edit .name { flex: 1; margin: 0; }
+#cut, #edit, #sound-screen { display: flex; flex-direction: column; gap: 14px; }
+#cut .name, #edit .name, #sound-screen .name { flex: 1; margin: 0; }
 /* The picture takes the room that is left, so that everything fits in the window. */
-#screen, #editScreen { flex: 1 1 0; min-height: 160px; display: flex; justify-content: center; background: #000; border-radius: 8px; overflow: hidden; }
-#screen video, #screen img { width: 100%; height: 100%; object-fit: contain; }
-#cutNote, #now, #length, #editNote, #editNow, #editFacts, #editFormat, #tools p { font-size: 13px; font-variant-numeric: tabular-nums; }
+#screen, #editScreen, #soundScreen { flex: 1 1 0; min-height: 160px; display: flex; justify-content: center; background: #000; border-radius: 8px; overflow: hidden; }
+#screen video, #screen img, #soundScreen video, #soundScreen img { width: 100%; height: 100%; object-fit: contain; }
+#cutNote, #now, #length, #editNote, #editNow, #editFacts, #editFormat, #tools p, #soundNote, #soundNow, #soundFormat, #evenNote, #musicNote, #noOwn, .volume span:last-child { font-size: 13px; font-variant-numeric: tabular-nums; }
 .line { position: relative; height: 24px; }
 /* The middle of the slider's button travels from 8px to the width minus 8px. */
 .track { position: absolute; inset: 9px 8px; border-radius: 3px; background: var(--line); }
@@ -40,7 +40,7 @@ header h1 { margin: 0; }
 .seek { position: absolute; inset: 0; width: 100%; height: 24px; margin: 0; padding: 0; border: 0; background: none; appearance: none; cursor: pointer; }
 .seek::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border: 2px solid var(--panel); border-radius: 50%; background: var(--text); }
 #marks { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-#cut .error, #edit .error { color: var(--error); }
+#cut .error, #edit .error, #sound-screen .error { color: var(--error); }
 
 #merge { counter-reset: place; }
 #merge h2 { margin: 0; }
@@ -81,3 +81,18 @@ header h1 { margin: 0; }
 #edit label { margin: 0; }
 #speed { flex: 0 1 140px; }
 #editSaveBtn { min-width: 100px; }
+
+#sound-screen { gap: 10px; }
+#soundScreen { min-height: 120px; }
+.sounds { padding-top: 10px; border-top: 1px solid var(--line); }
+.sounds h3 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+#own, #musicRow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; }
+.sounds label { display: flex; align-items: center; gap: 8px; margin: 0; min-height: 32px; font-weight: 400; }
+.sounds input { flex: none; height: auto; padding: 0; accent-color: var(--accent); }
+.sounds input[type="checkbox"] { width: 18px; height: 18px; }
+.sounds input[type="range"] { width: 160px; border: 0; background: none; }
+.sounds .volume span:last-child { min-width: 40px; }
+.sounds button { height: 32px; padding: 0 10px; font-size: 13px; }
+#musicRow { margin-top: 4px; }
+#evenNote, #musicNote { flex-basis: 100%; }
+#soundSaveBtn { min-width: 100px; }

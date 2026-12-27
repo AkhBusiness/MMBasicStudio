@@ -141,7 +141,13 @@ struct Media {
     streams: Vec<Stream>,
     /// Changes to make to it.
     fix: Fix,
+    /// Filters for every sound track.
+    sound_filter: Option<String>,
 }
+
+/// The numbers of the picture and the sound that come out of a `Source`'s filters.
+const MADE_PICTURE: u64 = 1000;
+const MADE_SOUND: u64 = 1001;
 
 impl Media {
     fn has_video(&self) -> bool {
@@ -189,7 +195,7 @@ fn parse(json: &str) -> Media {
             cover: number(&s["disposition"]["attached_pic"]) == 1.0,
         }
     });
-    Media { duration: number(&all["format"]["duration"]), start: number(&all["format"]["start_time"]), bitrate: number(&all["format"]["bit_rate"]), streams: streams.collect(), fix: Fix::default() }
+    Media { duration: number(&all["format"]["duration"]), start: number(&all["format"]["start_time"]), bitrate: number(&all["format"]["bit_rate"]), streams: streams.collect(), fix: Fix::default(), sound_filter: None }
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -320,6 +326,45 @@ impl Fix {
     }
 }
 
+/// Another file's sound, to play along or instead.
+#[derive(Deserialize, Clone, Debug)]
+pub struct Music {
+    pub file: PathBuf,
+    /// 1 is as loud as it is.
+    pub volume: f64,
+    /// Starts again when it ends too early.
+    pub repeat: bool,
+}
+
+/// What to change in the sound.
+#[derive(Deserialize, Clone, Debug)]
+pub struct Mix {
+    /// Whether the file's own sound stays.
+    pub keep: bool,
+    pub volume: f64,
+    /// Makes quiet and loud parts about equally loud.
+    pub even: bool,
+    pub music: Option<Music>,
+}
+
+/// Keeps sound that was made louder, or was added up, from crackling.
+const LIMITER: &str = "alimiter=limit=0.95:level=0:latency=1";
+
+impl Mix {
+    /// Filters for the file's own sound.
+    fn own(&self, hz: u64) -> Vec<String> {
+        let mut out = vec![];
+        if self.even {
+            // It works at 192,000 Hz, which most formats cannot save.
+            out.push(format!("loudnorm=I=-16:TP=-1.5:LRA=11,aresample={hz}"));
+        }
+        if self.volume != 1.0 {
+            out.push(format!("volume={:.3}", self.volume));
+        }
+        out
+    }
+}
+
 /// What the page needs to know before changing a file.
 #[derive(Serialize, Debug)]
 pub struct Details {
@@ -394,8 +439,10 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
         Some(b) => Some(b.bytes * 8.0 * 0.97 / media.duration),
         None => None,
     };
-    let tempo = media.fix.sound();
-    let copy_sound = copy && tempo.is_none();
+    let fast = media.fix.speed != 1.0;
+    let sound: Vec<_> = media.fix.sound().into_iter().chain(media.sound_filter.clone()).collect();
+    let made = audio.first().is_some_and(|a| a.index == MADE_SOUND);
+    let copy_sound = copy && sound.is_empty() && !made;
     // Sound that is already small enough is not made worse by encoding it once more.
     let keep_sound = |a: &Stream| copy_sound && (wanted.sound != Level::Small || (a.bitrate > 0.0 && a.bitrate <= sound_bitrate(a, wanted.sound) * 1.1));
 
@@ -418,13 +465,13 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
             (Flac, "flac") if copy_sound => add("-c:a copy"),
             (Mp3, _) => add(&format!("-c:a libmp3lame -b:a {rate:.0}{stereo}")),
             (M4a, _) => add(&format!("-c:a aac -b:a {rate:.0}")),
-            (Flac, _) => add(&format!("-c:a flac -filter:a:0 {}", tempo.iter().map(String::as_str).chain([FLAC_BLOCKS]).collect::<Vec<_>>().join(","))),
+            (Flac, _) => add(&format!("-c:a flac -filter:a:0 {}", sound.iter().map(String::as_str).chain([FLAC_BLOCKS]).collect::<Vec<_>>().join(","))),
             _ => add(if a.bits > 16 { "-c:a pcm_s24le" } else { "-c:a pcm_s16le" }),
         }
-        if let Some(tempo) = tempo {
-            if format != Flac {
-                add(&format!("-filter:a:0 {tempo}"));
-            }
+        if !sound.is_empty() && format != Flac {
+            add(&format!("-filter:a:0 {}", sound.join(",")));
+        }
+        if fast {
             add("-map_chapters -1");
         }
         let cover = media.streams.iter().find(|s| s.cover && matches!(s.codec.as_str(), "mjpeg" | "png"));
@@ -494,7 +541,7 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
         let codec = if format == Webm { "libopus" } else { "aac" };
         add(&format!("-c:a:{i} {codec} -b:a:{i} {rate:.0}"));
         let layout = (format == Webm).then(|| "aformat=channel_layouts=7.1|5.1|stereo|mono".to_owned());
-        let filters: Vec<_> = tempo.iter().cloned().chain(layout).collect();
+        let filters: Vec<_> = sound.iter().cloned().chain(layout).collect();
         if !filters.is_empty() {
             add(&format!("-filter:a:{i} {}", filters.join(",")));
         }
@@ -502,7 +549,7 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
     if format == Mp4 {
         add("-movflags +faststart");
     }
-    if tempo.is_some() {
+    if fast {
         // Subtitles and chapters would come at the wrong time.
         add("-map_chapters -1");
         return Ok(args);
@@ -566,8 +613,10 @@ struct Source {
     can_copy: bool,
     /// How much to leave out at the start.
     skip: Option<f64>,
-    /// Filters that turn several files into one picture [v] and one sound [a].
+    /// Filters that make one picture [v] or one sound [a] out of several files.
     graph: Option<String>,
+    /// Several files one after another.
+    joined: bool,
 }
 
 impl Source {
@@ -577,15 +626,17 @@ impl Source {
         let mut graph = graph.clone();
         let mut out: Vec<String> = vec![];
         let mut args = args.into_iter();
-        let mut now = 'v';
+        // Whether the last -map took something the filters made.
+        let mut now = None;
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "-map" => {
-                    // `joined` numbers the picture 0 and the sound 1.
-                    now = if args.next().as_deref() == Some("0:0") { 'v' } else { 'a' };
-                    out.extend(["-map".into(), format!("[{now}]")]);
+                    let from = args.next().unwrap_or_default();
+                    now = [(MADE_PICTURE, 'v'), (MADE_SOUND, 'a')].into_iter().find(|(n, _)| from == format!("0:{n}")).map(|(_, name)| name);
+                    out.extend(["-map".into(), now.map_or(from, |name| format!("[{name}]"))]);
                 }
-                "-vf" | "-filter:a:0" => {
+                "-vf" | "-filter:a:0" if now.is_some() => {
+                    let now = now.unwrap_or_default();
                     graph += &format!(";[{now}]{}[{now}2]", args.next().unwrap_or_default());
                     let label = format!("[{now}]");
                     out.iter_mut().filter(|o| **o == label).for_each(|o| *o = format!("[{now}2]"));
@@ -593,8 +644,12 @@ impl Source {
                 _ => out.push(arg),
             }
         }
-        // The first file's title and chapters are not those of the whole.
-        [vec!["-filter_complex".into(), graph, "-map_metadata".into(), "-1".into(), "-map_chapters".into(), "-1".into()], out].concat()
+        let mut first = vec!["-filter_complex".into(), graph];
+        if self.joined {
+            // The first file's title and chapters are not those of the whole.
+            first.extend(["-map_metadata", "-1", "-map_chapters", "-1"].map(Into::into));
+        }
+        [first, out].concat()
     }
 }
 
@@ -609,6 +664,11 @@ fn rate(fps: f64) -> String {
     } else {
         format!("{fps:.3}")
     }
+}
+
+/// ffmpeg makes sound with one channel quieter when it turns it into stereo. This does not.
+fn widen(a: &Stream) -> &'static str {
+    if a.channels == 1 { "pan=stereo|c0=c0|c1=c0," } else { "" }
 }
 
 /// Plays several files one after another, as if they were one: what that file is like, and the
@@ -643,7 +703,7 @@ fn join(all: &[Media], with_video: bool) -> (Media, String) {
         }
         if !sounds.is_empty() {
             graph += &match m.sound() {
-                Some(a) => format!("[{i}:{}]aresample={hz}:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts={layout}[a{i}];", a.index),
+                Some(a) => format!("[{i}:{}]{}aresample={hz}:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts={layout}[a{i}];", a.index, widen(a)),
                 None => format!("anullsrc=r={hz}:cl={layout},atrim=duration={lasts:.3},aformat=sample_fmts=fltp[a{i}];"),
             };
             order += &format!("[a{i}]");
@@ -657,13 +717,13 @@ fn join(all: &[Media], with_video: bool) -> (Media, String) {
         // The file with the best picture decides how much is worth spending.
         let rates = all.iter().filter_map(|m| m.video().map(|s| (if s.bitrate > 0.0 { s.bitrate } else { m.bitrate }, s.codec.as_str())));
         let best = rates.reduce(|a, b| if b.0 * room(b.1) > a.0 * room(a.1) { b } else { a }).unwrap_or_default();
-        streams.push(Stream { kind: "video".into(), codec: best.1.into(), bitrate: best.0, width: w, height: h, fps, dot: 1.0, ..Stream::default() });
+        streams.push(Stream { index: MADE_PICTURE, kind: "video".into(), codec: best.1.into(), bitrate: best.0, width: w, height: h, fps, dot: 1.0, ..Stream::default() });
     }
     if a == 1 {
         let bits = sounds.iter().map(|a| a.bits).max().unwrap_or(0);
-        streams.push(Stream { index: 1, kind: "audio".into(), channels, bits, sample_rate: hz, ..Stream::default() });
+        streams.push(Stream { index: MADE_SOUND, kind: "audio".into(), channels, bits, sample_rate: hz, ..Stream::default() });
     }
-    (Media { duration: all.iter().map(|m| m.duration).sum(), start: 0.0, bitrate: 0.0, streams, fix: Fix::default() }, graph)
+    (Media { duration: all.iter().map(|m| m.duration).sum(), start: 0.0, bitrate: 0.0, streams, fix: Fix::default(), sound_filter: None }, graph)
 }
 
 /// Whether the files are so alike that they can be joined as they are.
@@ -769,8 +829,65 @@ impl Converter {
         self.convert_as(file, fix.apply(self.look(file)?)?, wanted, folder, &stem, on_progress)
     }
 
+    /// Saves a file with its sound changed, removed, replaced or mixed with another. The picture is
+    /// copied where possible.
+    pub fn sound(&self, file: &Path, mix: &Mix, wanted: &Wanted, folder: &Path, on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
+        let mut media = self.look(file)?;
+        let stem = format!("{} edited", file.file_stem().unwrap_or_default().to_string_lossy());
+        let own = if mix.keep { media.sound() } else { None };
+        let sane = |v: f64| (0.0..=10.0).contains(&v);
+        if !sane(mix.volume) || mix.music.as_ref().is_some_and(|m| !sane(m.volume)) {
+            return Err(Failure::new("These changes cannot be made to this file."));
+        }
+        if own.is_none() && mix.music.is_none() && !wanted.format.is_video() {
+            return Err(Failure::new("No sound would be left. Choose a video format or add a sound."));
+        }
+        // Old recordings with few samples would make the music dull.
+        let hz = own.map_or(48_000, |a| a.sample_rate);
+
+        let Some(music) = &mix.music else {
+            if !mix.keep {
+                media.streams.retain(|s| s.kind != "audio");
+            }
+            let mut filters = mix.own(hz.max(8_000));
+            if mix.volume > 1.0 {
+                filters.push(LIMITER.into());
+            }
+            media.sound_filter = (!filters.is_empty()).then(|| filters.join(","));
+            return self.convert_as(file, media, wanted, folder, &stem, on_progress);
+        };
+
+        if media.duration <= 0.0 {
+            return Err(Failure::new("This file does not say how long it is, so no sound can be added."));
+        }
+        let added = self.look(&music.file)?;
+        let Some(track) = added.sound() else { return Err(Failure::new("The added file has no sound.")) };
+        let hz = hz.clamp(44_100, 96_000);
+        let (channels, layout) = if own.is_some_and(|a| a.channels >= 6) { (6, "5.1") } else { (2, "stereo") };
+        let same = format!("aresample={hz}:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts={layout},apad");
+        let lasts = media.duration;
+        let mut graph = format!("[1:{}]{}volume={:.3},{same}[m];", track.index, widen(track), music.volume);
+        match own {
+            Some(a) => {
+                let filters: String = mix.own(hz).iter().map(|f| format!("{f},")).collect();
+                graph += &format!("[0:{}]{}{filters}{same}[o];[o][m]amix=inputs=2:normalize=0,{LIMITER},atrim=duration={lasts:.3}[a]", a.index, widen(a));
+            }
+            None => graph += &format!("[m]{LIMITER},atrim=duration={lasts:.3}[a]"),
+        }
+        let bits = own.map_or(0, |a| a.bits).max(track.bits);
+        media.streams.retain(|s| s.kind != "audio");
+        media.streams.push(Stream { index: MADE_SOUND, kind: "audio".into(), channels, bits, sample_rate: hz, ..Stream::default() });
+        let mut input: Vec<OsString> = vec!["-i".into(), file.into()];
+        if music.repeat {
+            input.extend(["-stream_loop".into(), "-1".into()]);
+        }
+        input.extend(["-i".into(), music.file.clone().into()]);
+        let source = Source { input, bytes: size(file), media, can_copy: true, skip: None, graph: Some(graph), joined: false };
+        self.save(folder, &stem, wanted.format.extension(), |to| self.make(&source, wanted, to, on_progress))
+    }
+
     fn convert_as(&self, file: &Path, media: Media, wanted: &Wanted, folder: &Path, stem: &str, on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
-        let source = Source { input: vec!["-i".into(), file.into()], bytes: size(file), media, can_copy: true, skip: None, graph: None };
+        let source = Source { input: vec!["-i".into(), file.into()], bytes: size(file), media, can_copy: true, skip: None, graph: None, joined: false };
         self.save(folder, stem, wanted.format.extension(), |part| self.make(&source, wanted, part, on_progress))
     }
 
@@ -856,7 +973,7 @@ impl Converter {
             let enter = (full - 1.0).max(0.0);
             let media = Media { duration: end - start, ..media };
             let input = vec!["-fflags".into(), "+genpts".into(), "-ss".into(), format!("{enter:.3}").into(), "-i".into(), file.into()];
-            let source = Source { input, bytes: size(file), media, can_copy: false, skip: Some(start - enter), graph: None };
+            let source = Source { input, bytes: size(file), media, can_copy: false, skip: Some(start - enter), graph: None, joined: false };
             return self.save(folder, &stem, format.extension(), |to| self.make(&source, &wanted, to, on_progress));
         }
 
@@ -908,7 +1025,7 @@ impl Converter {
         if input.iter().map(|a| a.len() + 3).sum::<usize>() + graph.len() > 30_000 {
             return Err(Failure::new("These are too many files to merge at once."));
         }
-        let source = Source { input, bytes, media, can_copy: false, skip: None, graph: Some(graph) };
+        let source = Source { input, bytes, media, can_copy: false, skip: None, graph: Some(graph), joined: true };
         self.save(folder, &stem, extension, |to| self.make(&source, wanted, to, on_progress))
     }
 
@@ -1364,6 +1481,8 @@ mod tests {
             for (at, sound) in [(1.0, true), (3.0, false), (5.0, true), (7.0, true)] {
                 assert_eq!(loudness(&file, at) > -40.0, sound, "{format:?} at {at}: {}", loudness(&file, at));
             }
+            // As loud as before, although it had one channel.
+            assert!((loudness(&file, 1.0) - loudness(&files[0], 1.0)).abs() < 1.5, "{format:?}: {}", loudness(&file, 1.0));
         }
         // The other way round, and smaller.
         let back: Vec<_> = files.iter().rev().cloned().collect();
@@ -1467,6 +1586,84 @@ mod tests {
         assert!(bytes(&file) < 100_000 && c.look(&file).unwrap().streams[0].width == 180.0);
         for bad in [Fix { crop: crop(0.6, 0.0, 0.6, 1.0), ..none }, Fix { speed: 0.0, ..none }, Fix { speed: f64::NAN, ..none }] {
             assert_eq!(c.edit(&film, bad, &ask(Mp4), &place.out(), |_| {}).unwrap_err().error, "These changes cannot be made to this file.");
+        }
+    }
+
+    /// How loud one tone is, in decibels.
+    fn tone(file: &Path, at: f64, hz: u32) -> f64 {
+        let filter = format!("bandpass=f={hz}:width_type=h:w=60,bandpass=f={hz}:width_type=h:w=60,volumedetect");
+        let out = ffmpeg().args(["-ss", &at.to_string(), "-t", "0.8", "-i"]).arg(file).args(["-map", "0:a:0", "-af", &filter, "-f", "null", "-"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stderr).into_owned();
+        text.split("mean_volume: ").nth(1).and_then(|t| t.split(' ').next()).and_then(|t| t.parse().ok()).unwrap_or(-91.0)
+    }
+
+    #[test]
+    fn changes_the_sound() {
+        let place = Place::new("mix");
+        let c = Converter::new(tools());
+        // The film's own sound is 440 Hz, the music 3000 Hz.
+        let film = place.make("film.mp4", "-f lavfi -i color=red:s=320x240:r=30:d=8 -f lavfi -i sine=f=440:d=8 -c:v libopenh264 -c:a aac");
+        let mute = place.make("mute.mp4", "-f lavfi -i color=red:s=320x240:r=30:d=8 -c:v libopenh264");
+        let music = place.make("it's music.mp3", "-f lavfi -i sine=f=3000:d=3 -f lavfi -i color=red:s=200x200:r=1:d=1 -map 0 -map 1 -c:v mjpeg -disposition:v attached_pic");
+        let song = place.make("song.mp3", "-f lavfi -i sine=f=440:d=8");
+        let plain = Mix { keep: true, volume: 1.0, even: false, music: None };
+        let with = |volume, repeat| Some(Music { file: music.clone(), volume, repeat });
+        let save = |file: &Path, mix: &Mix, format| c.sound(file, mix, &ask(format), &place.out(), |_| {});
+        let (own, other) = (tone(&film, 1.0, 440), tone(&music, 1.0, 3000));
+        let near = |a: f64, b: f64| (a - b).abs() < 1.5;
+
+        for format in [Mp4, Mkv, Webm, Mp3, M4a, Wav, Flac] {
+            for (volume, change) in [(0.5, -6.0), (2.0, 6.0)] {
+                let file = save(&film, &Mix { volume, ..plain.clone() }, format).unwrap_or_else(|e| panic!("{format:?}: {}", e.error));
+                assert!(near(tone(&file, 4.0, 440), own + change), "{format:?} {volume}: {} from {own}", tone(&file, 4.0, 440));
+                assert!((c.look(&file).unwrap().duration - 8.0).abs() < 0.2);
+            }
+            // Music along with the film, repeated, and not repeated.
+            for repeat in [true, false] {
+                let file = save(&film, &Mix { music: with(0.5, repeat), ..plain.clone() }, format).unwrap_or_else(|e| panic!("{format:?}: {}", e.error));
+                let made = c.look(&file).unwrap();
+                assert!((made.duration - 8.0).abs() < 0.2, "{format:?} lasts {}", made.duration);
+                assert_eq!(made.streams.iter().filter(|s| s.kind == "audio").count(), 1);
+                assert!(near(tone(&file, 1.0, 440), own) && near(tone(&file, 1.0, 3000), other - 6.0), "{format:?}");
+                assert!(near(tone(&file, 6.5, 440), own) && (tone(&file, 6.5, 3000) > -50.0) == repeat, "{format:?} {repeat}: {}", tone(&file, 6.5, 3000));
+            }
+        }
+        // Instead of the film's own sound, and for a film without any.
+        for (source, keep) in [(&film, false), (&mute, true)] {
+            for format in [Mp4, Webm] {
+                let file = save(source, &Mix { keep, music: with(1.0, true), ..plain.clone() }, format).unwrap();
+                assert!(tone(&file, 5.0, 440) < -50.0 && near(tone(&file, 5.0, 3000), other));
+            }
+        }
+        // A sound file with music.
+        let file = save(&song, &Mix { music: with(1.0, true), ..plain.clone() }, Mp3).unwrap();
+        assert!(near(tone(&file, 5.0, 440), tone(&song, 5.0, 440)) && near(tone(&file, 5.0, 3000), other));
+
+        // Without sound. The picture is copied, bit for bit.
+        let silent = save(&film, &Mix { keep: false, ..plain.clone() }, Mp4).unwrap();
+        assert_eq!(codecs(&c.look(&silent).unwrap()), ["h264"]);
+        let louder = save(&film, &Mix { volume: 2.0, music: with(1.0, true), ..plain.clone() }, Mp4).unwrap();
+        let picture = |f: &Path| ffmpeg().args(["-v", "error", "-i"]).arg(f).args("-map 0:v -c copy -f h264 -".split(' ')).output().unwrap().stdout;
+        assert!(!picture(&film).is_empty() && picture(&film) == picture(&silent) && picture(&film) == picture(&louder));
+
+        assert_eq!(save(&film, &Mix { keep: false, ..plain.clone() }, Mp3).unwrap_err().error, "No sound would be left. Choose a video format or add a sound.");
+        let no_sound = Some(Music { file: mute.clone(), volume: 1.0, repeat: true });
+        assert_eq!(save(&film, &Mix { music: no_sound, ..plain.clone() }, Mp4).unwrap_err().error, "The added file has no sound.");
+    }
+
+    #[test]
+    fn makes_loudness_even() {
+        let place = Place::new("even");
+        let c = Converter::new(tools());
+        // Ten quiet seconds, then ten loud ones.
+        let film = place.make("film.mkv", "-f lavfi -i color=red:s=320x240:r=30:d=20 -f lavfi -i anoisesrc=d=20:c=pink:r=44100,volume=0.03+0.6*gte(t\\,10):eval=frame -c:v libopenh264 -c:a flac");
+        let difference = |f: &Path| loudness(f, 17.0) - loudness(f, 7.0);
+        assert!(difference(&film) > 20.0);
+        for format in [Mp4, Webm, Mp3, Flac] {
+            let file = c.sound(&film, &Mix { keep: true, volume: 1.0, even: true, music: None }, &ask(format), &place.out(), |_| {}).unwrap();
+            println!("{format:?}: {:.1} before, {:.1} after", difference(&film), difference(&file));
+            assert!(difference(&file) < 8.0, "{format:?}: {}", difference(&file));
+            assert!(c.look(&file).unwrap().sound().unwrap().sample_rate <= 48_000);
         }
     }
 

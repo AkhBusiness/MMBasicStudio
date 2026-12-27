@@ -141,6 +141,56 @@
   <p id="editMessage" class="error" role="status" hidden></p>
 </main>
 
+<main id="sound-screen" hidden>
+  <div class="row">
+    <button id="soundBackBtn" type="button" data-t>Back</button>
+    <h2 id="soundName" class="name" dir="auto"></h2>
+  </div>
+  <!-- crossorigin lets the page change how loud these play. -->
+  <div id="soundScreen">
+    <video id="soundPlayer" preload="auto" crossorigin="anonymous"></video>
+    <img id="soundStill" alt="" hidden>
+  </div>
+  <audio id="musicPlayer" preload="auto" crossorigin="anonymous"></audio>
+  <p id="soundNote" class="muted" hidden></p>
+  <div class="line" dir="ltr">
+    <div class="track"></div>
+    <input id="soundSeek" class="seek" type="range" min="0" step="0.05" data-t-aria="Position">
+  </div>
+  <div class="row between">
+    <button id="soundPlayBtn" type="button" data-t>Play</button>
+    <span id="soundNow" class="muted" dir="ltr"></span>
+  </div>
+  <div class="sounds">
+    <h3 data-t>Its own sound</h3>
+    <p id="noOwn" class="muted" data-t>This file has no sound.</p>
+    <div id="own">
+      <label id="keepRow" class="check"><input id="keepSound" type="checkbox"> <span data-t>Keep it</span></label>
+      <label class="volume"><span data-t>Volume</span> <input id="ownVolume" type="range" min="0" max="200" step="5"> <span id="ownPercent" dir="ltr"></span></label>
+      <label class="check"><input id="evenSound" type="checkbox"> <span data-t>Make loudness even</span></label>
+      <p id="evenNote" class="muted" data-t>Quiet and loud parts become about equally loud. You hear this in the saved file.</p>
+    </div>
+  </div>
+  <div class="sounds">
+    <h3 data-t>Music or another sound</h3>
+    <div class="row">
+      <button id="musicBtn" type="button" data-t>Choose a file</button>
+      <span id="musicName" class="name" dir="auto"></span>
+      <button id="dropMusicBtn" type="button" data-t>Remove</button>
+    </div>
+    <div id="musicRow">
+      <label class="volume"><span data-t>Volume</span> <input id="musicVolume" type="range" min="0" max="200" step="5"> <span id="musicPercent" dir="ltr"></span></label>
+      <label id="repeatRow" class="check"><input id="repeatMusic" type="checkbox"> <span data-t>Repeat it until the end</span></label>
+      <p id="musicNote" class="muted" data-t>This file cannot be played here, but it can be saved.</p>
+    </div>
+  </div>
+  <div class="row">
+    <button id="soundSaveBtn" type="button" class="primary" data-t>Save</button>
+    <p id="soundFormat" class="muted"></p>
+  </div>
+  <p id="soundMessage" class="error" role="status" hidden></p>
+</main>
+
 <main id="merge" hidden>
   <div class="row">
     <button id="mergeBackBtn" type="button" data-t>Back</button>
@@ -205,6 +255,7 @@
 <script src="viewer.js"></script>
 <script src="cut.js"></script>
 <script src="edit.js"></script>
+<script src="sound.js"></script>
 <script src="merge.js"></script>
 </body>
 </html>
