@@ -19,8 +19,9 @@ async function lookAt(path) {
 }
 
 // `parts` are the elements to use: player, still, seek, play and now.
-// `onChange` is called when it starts, stops, or turns out not to be playable.
-function makeViewer({ player, still, seek, play: playBtn, now }, onChange) {
+// `onChange` is called when it starts, stops, or turns out not to be playable, and `onTime` whenever
+// another moment is shown.
+function makeViewer({ player, still, seek, play: playBtn, now }, onChange, onTime = () => {}) {
   const view = {
     file: null, // { path, duration, video }
     at: 0,
@@ -45,6 +46,7 @@ function makeViewer({ player, still, seek, play: playBtn, now }, onChange) {
       seek.value = view.at
       seek.ariaValueText = exactClock(view.at)
       now.textContent = `${exactClock(view.at)} / ${exactClock(view.file.duration)}`
+      onTime()
     },
     goTo(at) {
       view.at = Math.min(Math.max(at, 0), view.file.duration)

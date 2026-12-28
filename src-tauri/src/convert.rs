@@ -6,7 +6,7 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{atomic::{AtomicU32, Ordering}, Mutex},
     thread,
     time::Duration,
 };
@@ -121,6 +121,8 @@ struct Stream {
     /// Saved lying down, with a note to turn it, as phones do.
     turned: bool,
     sample_rate: u64,
+    language: String,
+    title: String,
     /// Everything that must be the same before two files can be joined without encoding.
     kin: String,
 }
@@ -143,7 +145,14 @@ struct Media {
     fix: Fix,
     /// Filters for every sound track.
     sound_filter: Option<String>,
+    /// A filter that draws subtitles into the picture.
+    burn: Option<String>,
+    /// Whether the second file that ffmpeg reads has subtitles to add.
+    more_words: bool,
 }
+
+/// Stands for a space inside a filter, because `plan` splits its commands at spaces.
+const SPACE: char = '\u{1f}';
 
 /// The numbers of the picture and the sound that come out of a `Source`'s filters.
 const MADE_PICTURE: u64 = 1000;
@@ -180,6 +189,8 @@ fn parse(json: &str) -> Media {
             dot: dot.filter(|d| d.is_finite() && *d > 0.0).unwrap_or(1.0),
             turned: (turn.abs() / 90.0).round() % 2.0 == 1.0,
             sample_rate: number(&s["sample_rate"]) as u64,
+            language: Some(text(&s["tags"]["language"])).filter(|l| l != "und").unwrap_or_default(),
+            title: text(&s["tags"]["title"]),
             kin: same.iter().map(|k| s[*k].to_string()).collect::<Vec<_>>().join(" ") + &turn.to_string(),
             index: number(&s["index"]) as u64,
             kind: text(&s["codec_type"]),
@@ -195,7 +206,7 @@ fn parse(json: &str) -> Media {
             cover: number(&s["disposition"]["attached_pic"]) == 1.0,
         }
     });
-    Media { duration: number(&all["format"]["duration"]), start: number(&all["format"]["start_time"]), bitrate: number(&all["format"]["bit_rate"]), streams: streams.collect(), fix: Fix::default(), sound_filter: None }
+    Media { duration: number(&all["format"]["duration"]), start: number(&all["format"]["start_time"]), bitrate: number(&all["format"]["bit_rate"]), streams: streams.collect(), fix: Fix::default(), sound_filter: None, burn: None, more_words: false }
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -365,6 +376,127 @@ impl Mix {
     }
 }
 
+/// Subtitles in a file of their own, or a track inside the video.
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct Words {
+    pub file: Option<PathBuf>,
+    pub track: Option<u64>,
+}
+
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Way {
+    /// As a track that the player can show or hide.
+    Add,
+    /// Into the picture.
+    Burn,
+    /// As a file of its own.
+    Save,
+}
+
+/// A subtitle track inside a video.
+#[derive(Serialize, Debug)]
+pub struct Track {
+    index: u64,
+    language: String,
+    title: String,
+    /// Some discs have subtitles made of pictures.
+    text: bool,
+}
+
+/// One thing that is said.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Line {
+    start: f64,
+    end: f64,
+    text: String,
+}
+
+fn is_text(s: &Stream) -> bool {
+    matches!(s.codec.as_str(), "subrip" | "ass" | "ssa" | "webvtt" | "mov_text" | "text")
+}
+fn is_ass(s: &Stream) -> bool {
+    matches!(s.codec.as_str(), "ass" | "ssa")
+}
+
+/// "00:01:02,500" in seconds.
+fn seconds(time: &str) -> Option<f64> {
+    time.trim().replace(',', ".").split(':').try_fold(0.0, |sum, n| Some(sum * 60.0 + n.parse::<f64>().ok()?))
+}
+
+/// Reads an SRT file as ffmpeg writes it.
+fn read_lines(srt: &[String]) -> Vec<Line> {
+    let times: Vec<_> = srt.iter().enumerate().filter_map(|(i, l)| {
+        let (a, b) = l.split_once(" --> ")?;
+        Some((i, seconds(a)?, seconds(b)?))
+    }).collect();
+    times.iter().enumerate().map(|(n, &(i, start, end))| {
+        // The next one begins with its number, on a line before its time.
+        let to = times.get(n + 1).map_or(srt.len(), |next| next.0.saturating_sub(1).max(i + 1));
+        Line { start, end, text: srt[i + 1..to].join("\n").trim().to_owned() }
+    }).collect()
+}
+
+/// Old subtitle files do not say which alphabet they are in, and ffmpeg leaves out what it cannot
+/// read. None when it can read all of it.
+fn alphabet(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) || std::str::from_utf8(bytes).is_ok() {
+        return None;
+    }
+    // In Arabic nearly every letter is outside the English alphabet, in French or German only a few are.
+    let other = bytes.iter().filter(|b| **b >= 0x80).count();
+    let english = bytes.iter().filter(|b| b.is_ascii_alphabetic()).count();
+    Some(if other * 2 > english { "CP1256" } else { "CP1252" })
+}
+
+/// How ffmpeg is told to read a subtitle file.
+fn words_input(file: &Path) -> Result<Vec<OsString>, Failure> {
+    let kind = match file.extension().unwrap_or_default().to_string_lossy().to_lowercase().as_str() {
+        "srt" => "srt",
+        "vtt" => "webvtt",
+        "ass" | "ssa" => "ass",
+        _ => return Err(not_words()),
+    };
+    if !file.is_file() {
+        return Err(Failure::new("The file was deleted or moved."));
+    }
+    if size(file) > 50e6 {
+        return Err(not_words());
+    }
+    let bytes = fs::read(file).map_err(|_| Failure::new("MMBasicStudio may not read this file or save in this folder."))?;
+    let mut input: Vec<OsString> = vec!["-f".into(), kind.into()];
+    if let Some(name) = alphabet(&bytes) {
+        input.extend(["-sub_charenc".into(), name.into()]);
+    }
+    input.extend(["-i".into(), file.into()]);
+    Ok(input)
+}
+
+fn not_words() -> Failure {
+    Failure::new("This is not a subtitle file, or it is damaged.")
+}
+
+/// A file name inside a filter. ffmpeg takes these apart twice.
+fn in_filter(file: &Path) -> String {
+    let mark = |text: &str, special: &str| text.chars().flat_map(|c| special.contains(c).then_some('\\').into_iter().chain([c])).collect::<String>();
+    let name = file.to_string_lossy().replace('\\', "/");
+    mark(&mark(&name, ":'"), "\\'[],;").replace(' ', &SPACE.to_string())
+}
+
+/// A file that is only needed for a while.
+struct Temporary(PathBuf);
+impl Temporary {
+    fn new(extension: &str) -> Self {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        Self(std::env::temp_dir().join(format!("MMBasicStudio {} {}.{extension}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed))))
+    }
+}
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 /// What the page needs to know before changing a file.
 #[derive(Serialize, Debug)]
 pub struct Details {
@@ -374,6 +506,7 @@ pub struct Details {
     /// The picture's size as it is seen. 0 without a picture.
     width: f64,
     height: f64,
+    subtitles: Vec<Track>,
 }
 
 /// A bitrate that looks good in H.264 for this many pixels.
@@ -429,7 +562,7 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
     let format = wanted.format;
     let of = |kind: &'static str| media.streams.iter().filter(move |s| s.kind == kind && !s.cover);
     let mut args: Vec<String> = vec![];
-    let mut add = |text: &str| args.extend(text.split(' ').map(str::to_owned));
+    let mut add = |text: &str| args.extend(text.split(' ').map(|part| part.replace(SPACE, " ")));
     let video = of("video").next();
     let audio: Vec<_> = of("audio").collect();
     let too_small = || Failure::new("This size is too small for this file. Choose a larger one.");
@@ -492,6 +625,7 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
     add(&format!("-map 0:{}", v.index));
     let keep = copy
         && media.fix.picture_stays()
+        && media.burn.is_none()
         && shrink == 1.0
         && (wanted.quality != Level::Small || budget.is_some())
         && format.holds_picture(v);
@@ -515,7 +649,7 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
         }
         let colours = colours(v);
         let scale = if shrink < 1.0 { format!("round(iw*{shrink}/2)*2:round(ih*{shrink}/2)*2") } else { "trunc(iw/2)*2:trunc(ih/2)*2".into() };
-        add(&format!("-vf {colours}{}scale={scale},format=yuv420p", media.fix.picture(v.fps)));
+        add(&format!("-vf {colours}{}scale={scale},{}format=yuv420p", media.fix.picture(v.fps), media.burn.as_deref().unwrap_or_default()));
         let quality = if left.is_some() { Level::High } else { wanted.quality };
         let rate = video_bitrate(v, shrink, media.bitrate, quality).min(left.unwrap_or(f64::MAX));
         if format == Webm {
@@ -557,8 +691,18 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
 
     // Subtitles made of pictures only fit in MKV.
     let mut count = 0;
+    if media.more_words {
+        let codec = match format {
+            Mp4 => "mov_text",
+            Webm => "webvtt",
+            _ => "copy",
+        };
+        // Subtitles for a longer film would make this one longer.
+        add(&format!("-map 1:0 -c:s:0 {codec} -disposition:s:0 default -t {:.3}", media.duration));
+        count = 1;
+    }
     for s in of("subtitle") {
-        let text = matches!(s.codec.as_str(), "subrip" | "ass" | "ssa" | "webvtt" | "mov_text" | "text");
+        let text = is_text(s);
         let codec = match format {
             Mkv if s.codec == "mov_text" => "srt",
             Mkv if copy => "copy",
@@ -568,6 +712,10 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
             _ => continue,
         };
         add(&format!("-map 0:{} -c:s:{count} {codec}", s.index));
+        if media.more_words {
+            // The added ones are shown first.
+            add(&format!("-disposition:s:{count} 0"));
+        }
         count += 1;
     }
     Ok(args)
@@ -723,7 +871,7 @@ fn join(all: &[Media], with_video: bool) -> (Media, String) {
         let bits = sounds.iter().map(|a| a.bits).max().unwrap_or(0);
         streams.push(Stream { index: MADE_SOUND, kind: "audio".into(), channels, bits, sample_rate: hz, ..Stream::default() });
     }
-    (Media { duration: all.iter().map(|m| m.duration).sum(), start: 0.0, bitrate: 0.0, streams, fix: Fix::default(), sound_filter: None }, graph)
+    (Media { duration: all.iter().map(|m| m.duration).sum(), start: 0.0, bitrate: 0.0, streams, fix: Fix::default(), sound_filter: None, burn: None, more_words: false }, graph)
 }
 
 /// Whether the files are so alike that they can be joined as they are.
@@ -791,13 +939,16 @@ pub struct Converter {
     job: Job,
     /// For the cut screen, which can be used while something is being converted.
     preview: Mutex<Job>,
+    /// For reading subtitles, which takes a while in a long video. Only the newest request matters.
+    reader: Job,
+    reading: Mutex<()>,
     /// The unfinished file, while there is one.
     part: Mutex<Option<PathBuf>>,
 }
 
 impl Converter {
     pub fn new(tools: PathBuf) -> Self {
-        Self { tools, job: Job::default(), preview: Mutex::default(), part: Mutex::default() }
+        Self { tools, job: Job::default(), preview: Mutex::default(), reader: Job::default(), reading: Mutex::default(), part: Mutex::default() }
     }
 
     fn look(&self, file: &Path) -> Result<Media, Failure> {
@@ -886,6 +1037,87 @@ impl Converter {
         self.save(folder, &stem, wanted.format.extension(), |to| self.make(&source, wanted, to, on_progress))
     }
 
+    /// Everything that is said, for showing it over the video. Without `words`, it only stops reading.
+    pub fn lines(&self, file: &Path, words: &Words) -> Result<Vec<Line>, Failure> {
+        self.reader.cancel();
+        let _turn = self.reading.lock().unwrap();
+        let mut args: Vec<OsString> = ["-v", "error", "-nostdin"].map(Into::into).into();
+        match (&words.file, words.track) {
+            (Some(from), _) => args.extend(words_input(from)?),
+            (None, Some(track)) => args.extend(["-i".into(), file.into(), "-map".into(), format!("0:{track}").into()]),
+            (None, None) => return Ok(vec![]),
+        }
+        args.extend(["-c:s", "srt", "-f", "srt", "pipe:1"].map(Into::into));
+        let mut srt = vec![];
+        self.reader.run(&self.tools.join("ffmpeg.exe"), &args, |line| srt.push(line.to_owned())).map_err(|e| match e {
+            JobError::Failed(_) => not_words(),
+            e => e.into(),
+        })?;
+        let lines = read_lines(&srt);
+        if lines.is_empty() { Err(not_words()) } else { Ok(lines) }
+    }
+
+    /// Adds subtitles to a video, draws them into its picture, or saves those inside it as a file.
+    pub fn subtitle(&self, file: &Path, words: &Words, way: Way, wanted: &Wanted, folder: &Path, on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
+        let mut media = self.look(file)?;
+        let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let place = media.streams.iter().filter(|s| s.kind == "subtitle").position(|s| Some(s.index) == words.track && is_text(s));
+        let track = media.streams.iter().find(|s| s.kind == "subtitle" && Some(s.index) == words.track && is_text(s));
+        let ass = match &words.file {
+            Some(f) => f.extension().is_some_and(|e| e.eq_ignore_ascii_case("ass") || e.eq_ignore_ascii_case("ssa")),
+            None => track.is_some_and(is_ass),
+        };
+        let kind = if ass { "ass" } else { "srt" };
+        let (input, from) = match (&words.file, track) {
+            (Some(f), _) => (words_input(f)?, "0:0".to_owned()),
+            (None, Some(t)) => (vec!["-i".into(), file.into()], format!("0:{}", t.index)),
+            (None, None) => return Err(Failure::new("This video no longer has these subtitles.")),
+        };
+        let length = media.duration;
+        // Without a word in it, ffmpeg makes an empty file and calls that done.
+        let write = |to: &Path, on_progress: &mut dyn FnMut(Progress)| {
+            let args = ["-map", &from, "-c:s", kind].map(Into::into);
+            self.run(&input, &args, to, length, on_progress).map_err(|e| if words.file.is_some() && !e.cancelled { not_words() } else { e })?;
+            let text = fs::read_to_string(to).unwrap_or_default();
+            if text.contains(if ass { "Dialogue:" } else { " --> " }) { Ok(()) } else { Err(not_words()) }
+        };
+        if way == Way::Save {
+            // Named like the video, so that players find it.
+            let mut on_progress = on_progress;
+            return self.save(folder, &name, kind, |to| write(to, &mut on_progress));
+        }
+        if !wanted.format.is_video() {
+            return Err(Failure::new("Choose a video format on the main screen first."));
+        }
+
+        let clean = Temporary::new(kind);
+        let stem = format!("{name} edited");
+        if way == Way::Add {
+            write(&clean.0, &mut |_| {})?;
+            media.more_words = true;
+            let input = vec!["-i".into(), file.into(), "-i".into(), clean.0.clone().into()];
+            let source = Source { input, bytes: size(file) + size(&clean.0), media, can_copy: true, skip: None, graph: None, joined: false };
+            return self.save(folder, &stem, wanted.format.extension(), |to| self.make(&source, wanted, to, on_progress));
+        }
+        let from = match place {
+            // Read from the video itself, these come with their own letter shapes.
+            Some(n) if ass && words.file.is_none() => format!("{}:si={n}", in_filter(file)),
+            _ => {
+                write(&clean.0, &mut |_| {})?;
+                in_filter(&clean.0)
+            }
+        };
+        let (w, h) = media.video().map_or((0.0, 0.0), Stream::seen);
+        // In old videos with wide dots, the letters would come out wide too.
+        let shape = if media.video().is_some_and(|v| v.dot != 1.0) { format!(":original_size={w:.0}x{h:.0}") } else { String::new() };
+        // Every line in its own direction. Otherwise the full stop of an Arabic line is on the wrong side.
+        let direction = if ass { "" } else { ":force_style=Encoding=-1" };
+        media.burn = Some(format!("subtitles=filename={from}{shape}{direction},"));
+        // Otherwise a player could show them twice.
+        media.streams.retain(|s| s.kind != "subtitle");
+        self.convert_as(file, media, wanted, folder, &stem, on_progress)
+    }
+
     fn convert_as(&self, file: &Path, media: Media, wanted: &Wanted, folder: &Path, stem: &str, on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
         let source = Source { input: vec!["-i".into(), file.into()], bytes: size(file), media, can_copy: true, skip: None, graph: None, joined: false };
         self.save(folder, stem, wanted.format.extension(), |part| self.make(&source, wanted, part, on_progress))
@@ -913,7 +1145,9 @@ impl Converter {
             return Err(Failure::new("This is not a video or audio file, or it is damaged."));
         }
         let (width, height) = media.video().map_or((0.0, 0.0), Stream::seen);
-        Ok(Details { width, height, duration: media.duration, video: media.has_video(), sound: media.sound().is_some() })
+        let tracks = media.streams.iter().filter(|s| s.kind == "subtitle");
+        let subtitles = tracks.map(|s| Track { index: s.index, language: s.language.clone(), title: s.title.clone(), text: is_text(s) }).collect();
+        Ok(Details { subtitles, width, height, duration: media.duration, video: media.has_video(), sound: media.sound().is_some() })
     }
 
     /// One picture of the video as a JPEG, for videos that the page cannot play.
@@ -1127,6 +1361,7 @@ impl Converter {
     }
 
     pub fn close(&self) {
+        self.reader.cancel();
         self.job.cancel();
         self.clean();
     }
@@ -1649,6 +1884,120 @@ mod tests {
         assert_eq!(save(&film, &Mix { keep: false, ..plain.clone() }, Mp3).unwrap_err().error, "No sound would be left. Choose a video format or add a sound.");
         let no_sound = Some(Music { file: mute.clone(), volume: 1.0, repeat: true });
         assert_eq!(save(&film, &Mix { music: no_sound, ..plain.clone() }, Mp4).unwrap_err().error, "The added file has no sound.");
+    }
+
+    const SRT: &str = "1\r\n00:00:01,000 --> 00:00:03,000\r\nمرحبا بالعالم\r\n\r\n2\r\n00:00:05,000 --> 00:00:07,000\r\n<i>كيف</i> الحال؟\r\nHello\r\n";
+    const ASS: &str = "[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 240\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,30,&H0000FF00,&H0,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,مرحبا بالعالم\n";
+    /// 1256 for the letters used in `SRT`.
+    fn old_arabic(text: &str) -> Vec<u8> {
+        let known = [('م', 0xe3), ('ر', 0xd1), ('ح', 0xcd), ('ب', 0xc8), ('ا', 0xc7), ('ل', 0xe1), ('ع', 0xda), ('ك', 0xdf), ('ي', 0xed), ('ف', 0xdd), ('؟', 0xbf)];
+        text.chars().map(|c| known.iter().find(|(k, _)| *k == c).map_or(c as u8, |(_, b)| *b)).collect()
+    }
+    fn picture(f: &Path) -> Vec<u8> {
+        ffmpeg().args(["-v", "error", "-i"]).arg(f).args("-map 0:v -c copy -f h264 -".split(' ')).output().unwrap().stdout
+    }
+
+    #[test]
+    fn adds_and_saves_subtitles() {
+        let place = Place::new("words");
+        let c = Converter::new(tools());
+        let film = place.make("film.mp4", "-f lavfi -i color=black:s=320x240:r=30:d=6 -f lavfi -i sine=d=6 -c:v libopenh264 -c:a aac");
+        let put = |name: &str, bytes: &[u8]| { let f = place.0.join(name); fs::write(&f, bytes).unwrap(); Words { file: Some(f), track: None } };
+        let wide: Vec<u8> = [0xff, 0xfe].into_iter().chain(SRT.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let all = [
+            put("new.srt", SRT.as_bytes()), put("old.srt", &old_arabic(SRT)), put("wide.SRT", &wide),
+            put("web.vtt", format!("WEBVTT\n\n{}", SRT.replace(',', ".").replace("\r", "")).as_bytes()), put("styled.ass", ASS.as_bytes()),
+        ];
+        let first = "مرحبا بالعالم";
+        for words in &all {
+            let name = words.file.as_ref().unwrap();
+            let lines = c.lines(&film, words).unwrap_or_else(|e| panic!("{name:?}: {}", e.error));
+            assert_eq!((lines[0].start, lines[0].end), (1.0, 3.0), "{name:?}");
+            assert!(lines[0].text.contains(first), "{name:?}: {lines:?}");
+            assert!(lines.len() == 1 || (lines[1].text.contains("الحال؟\nHello") && lines.len() == 2), "{name:?}: {lines:?}");
+            for format in [Mp4, Mkv, Webm] {
+                let file = c.subtitle(&film, words, Way::Add, &ask(format), &place.out(), |_| {}).unwrap_or_else(|e| panic!("{name:?} {format:?}: {}", e.error));
+                let details = c.details(&file).unwrap();
+                assert!((details.duration - 6.0).abs() < 1.1, "{name:?} {format:?} lasts {}", details.duration);
+                assert_eq!(details.subtitles.len(), 1);
+                let inside = Words { file: None, track: Some(details.subtitles[0].index) };
+                assert!(c.lines(&file, &inside).unwrap()[0].text.contains(first), "{name:?} {format:?}");
+                if format != Webm {
+                    assert!(!picture(&film).is_empty() && picture(&film) == picture(&file), "{name:?} {format:?}");
+                }
+                // And out again.
+                let saved = c.subtitle(&file, &inside, Way::Save, &ask(Mp3), &place.out(), |_| {}).unwrap();
+                assert_eq!(saved.extension().unwrap(), if format == Mkv && lines.len() == 1 { "ass" } else { "srt" });
+                assert!(saved.file_name().unwrap().to_string_lossy().starts_with("film edited"));
+                assert!(fs::read_to_string(&saved).unwrap().contains(first));
+            }
+        }
+        // Subtitles that were there stay, after the new ones.
+        let one = c.subtitle(&film, &all[0], Way::Add, &ask(Mkv), &place.out(), |_| {}).unwrap();
+        for format in [Mp4, Mkv, Webm] {
+            let two = c.subtitle(&one, &all[4], Way::Add, &ask(format), &place.out(), |_| {}).unwrap();
+            let tracks = c.details(&two).unwrap().subtitles;
+            let count = |t: &Track| c.lines(&two, &Words { file: None, track: Some(t.index) }).unwrap().len();
+            assert_eq!(tracks.iter().map(count).collect::<Vec<_>>(), [1, 2], "{format:?}");
+        }
+
+        let bad = "This is not a subtitle file, or it is damaged.";
+        for words in [put("bad.srt", b"nothing here"), put("empty.ass", b""), put("a.txt", SRT.as_bytes())] {
+            assert_eq!(c.lines(&film, &words).unwrap_err().error, bad);
+            for way in [Way::Add, Way::Burn] {
+                assert_eq!(c.subtitle(&film, &words, way, &ask(Mp4), &place.out(), |_| {}).unwrap_err().error, bad);
+            }
+        }
+        assert_eq!(c.subtitle(&film, &all[0], Way::Add, &ask(Mp3), &place.out(), |_| {}).unwrap_err().error, "Choose a video format on the main screen first.");
+        assert!(!fs::read_dir(place.out()).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().contains("unfinished")));
+        assert_eq!(alphabet("Il était une fois, à côté".chars().map(|c| c as u8).collect::<Vec<_>>().as_slice()), Some("CP1252"));
+    }
+
+    #[test]
+    fn draws_subtitles_into_the_picture() {
+        let place = Place::new("burn");
+        let c = Converter::new(tools());
+        // Every sign that means something to ffmpeg.
+        let odd = place.0.join("it's, [a]; b=c %d 100% #1");
+        fs::create_dir_all(&odd).unwrap();
+        let film = place.make("it's, [a]; b=c %d 100% #1/film.mkv", "-f lavfi -i color=black:s=320x240:r=30:d=6 -f lavfi -i sine=d=6 -c:v libopenh264 -c:a aac");
+        let put = |name: &str, text: &str| { let f = odd.join(name); fs::write(&f, text).unwrap(); Words { file: Some(f), track: None } };
+        let (srt, ass) = (put("a b.srt", SRT), put("a b.ass", ASS));
+        // How many dots of the lower third are bright, of red and of green.
+        let light = |f: &Path, at: f64| {
+            let out = ffmpeg().args(["-v", "error", "-ss", &at.to_string(), "-i"]).arg(f)
+                .args("-map 0:v:0 -frames:v 1 -vf crop=iw:ih/3:0:ih*2/3,format=rgb24 -f rawvideo -".split(' ')).output().unwrap().stdout;
+            assert!(!out.is_empty());
+            [0, 1].map(|n| out.chunks(3).filter(|dot| dot[n] > 150).count())
+        };
+        let check = |file: &Path, name: &str| {
+            assert!(light(file, 2.0)[1] > 40 && light(file, 4.0) == [0, 0], "{name}: {:?} and {:?}", light(file, 2.0), light(file, 4.0));
+            let made = c.look(file).unwrap();
+            assert!(!made.streams.iter().any(|s| s.kind == "subtitle") && made.sound().is_some() && (made.duration - 6.0).abs() < 0.2, "{name}");
+        };
+        for format in [Mp4, Mkv, Webm] {
+            check(&c.subtitle(&film, &srt, Way::Burn, &ask(format), &place.out(), |_| {}).unwrap(), "srt");
+            let green = c.subtitle(&film, &ass, Way::Burn, &ask(format), &place.out(), |_| {}).unwrap();
+            check(&green, "ass");
+            assert_eq!(light(&green, 2.0)[0], 0, "the style was lost");
+        }
+        // Tracks inside the video, the second of them with a style.
+        let with = c.subtitle(&film, &srt, Way::Add, &ask(Mkv), &odd, |_| {}).unwrap();
+        let both = c.subtitle(&with, &ass, Way::Add, &ask(Mkv), &odd, |_| {}).unwrap();
+        for t in c.details(&both).unwrap().subtitles {
+            check(&c.subtitle(&both, &Words { file: None, track: Some(t.index) }, Way::Burn, &ask(Mp4), &place.out(), |_| {}).unwrap(), "inside");
+        }
+        // An invisible mark puts the full stop on the Arabic side. It must be there without, too.
+        let shown = ["\u{200f}", ""].map(|mark| {
+            let words = put("stop.srt", &format!("1\n00:00:01,000 --> 00:00:03,000\nمرحبا بالعالم.{mark}\n"));
+            let file = c.subtitle(&film, &words, Way::Burn, &ask(Mp4), &place.out(), |_| {}).unwrap();
+            ffmpeg().args(["-v", "error", "-ss", "2", "-i"]).arg(file).args("-map 0:v:0 -frames:v 1 -f rawvideo -".split(' ')).output().unwrap().stdout
+        });
+        assert!(!shown[0].is_empty() && shown[0] == shown[1]);
+        // With a smaller picture and a size limit.
+        let small = c.subtitle(&film, &srt, Way::Burn, &Wanted { height: Some(120.0), fit: Some(0.2), ..ask(Mp4) }, &place.out(), |_| {}).unwrap();
+        assert!(light(&small, 2.0)[1] > 0 && light(&small, 4.0) == [0, 0]);
+        assert!(bytes(&small) <= 200_000 && c.look(&small).unwrap().video().unwrap().height == 120.0);
     }
 
     #[test]

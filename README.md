@@ -14,6 +14,7 @@ There is no public release yet. What is planned is in the [roadmap](ROADMAP.md).
 - **Merge** several files into one, in the order you choose, even when they are of different kinds
 - **Edit** the picture: rotate, flip and crop it, or change the speed
 - **Sound**: change the volume, make loudness even, remove the sound, replace it or add music
+- **Subtitles**: add a subtitle file to a video, burn it into the picture, or save the subtitles inside a video as a file
 - Copies without losing quality when the file allows it
 - Light and dark theme
 

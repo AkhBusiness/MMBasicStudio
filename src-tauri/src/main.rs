@@ -2,7 +2,7 @@
 
 mod convert;
 
-use convert::{Converter, Details, Failure, Fix, Mix, Part, Progress, Wanted};
+use convert::{Converter, Details, Failure, Fix, Line, Mix, Part, Progress, Wanted, Way, Words};
 use pmm_common::settings::Settings;
 use serde::Serialize;
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
@@ -52,6 +52,12 @@ fn choose_sound(window: tauri::WebviewWindow) -> Option<PathBuf> {
 }
 
 #[tauri::command(async)]
+fn choose_subtitles(window: tauri::WebviewWindow) -> Option<PathBuf> {
+    let dialog = window.app_handle().dialog().file().set_parent(&window);
+    dialog.add_filter("SRT, ASS, SSA, VTT", &["srt", "ass", "ssa", "vtt"]).blocking_pick_file()?.into_path().ok()
+}
+
+#[tauri::command(async)]
 fn convert(file: PathBuf, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
     let folder = save_folder(&app, &shared);
     keep(shared.converter.convert(&file, &wanted, &folder, tell(&app))?, &shared)
@@ -73,6 +79,18 @@ fn edit(file: PathBuf, fix: Fix, wanted: Wanted, app: AppHandle, shared: State<S
 fn sound(file: PathBuf, mix: Mix, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
     let folder = save_folder(&app, &shared);
     keep(shared.converter.sound(&file, &mix, &wanted, &folder, tell(&app))?, &shared)
+}
+
+#[tauri::command(async)]
+fn subtitle(file: PathBuf, words: Words, way: Way, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
+    let folder = save_folder(&app, &shared);
+    keep(shared.converter.subtitle(&file, &words, way, &wanted, &folder, tell(&app))?, &shared)
+}
+
+/// What is said in a subtitle file or track, to show it over the video.
+#[tauri::command(async)]
+fn lines(file: PathBuf, words: Words, shared: State<Shared>) -> Result<Vec<Line>, Failure> {
+    shared.converter.lines(&file, &words)
 }
 
 #[tauri::command(async)]
@@ -172,7 +190,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            choose_files, choose_sound, convert, cut, edit, sound, merge, details, still, cancel, folder, choose_folder, open_folder, show_file, settings, set_setting
+            choose_files, choose_sound, choose_subtitles, convert, cut, edit, sound, subtitle, lines, merge, details, still, cancel, folder, choose_folder, open_folder, show_file, settings, set_setting
         ])
         .on_window_event(|window, event| {
             // Do not leave a conversion running after the window is gone.

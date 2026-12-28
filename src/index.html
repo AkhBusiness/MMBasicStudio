@@ -191,6 +191,45 @@
   <p id="soundMessage" class="error" role="status" hidden></p>
 </main>
 
+<main id="subs-screen" hidden>
+  <div class="row">
+    <button id="subsBackBtn" type="button" data-t>Back</button>
+    <h2 id="subsName" class="name" dir="auto"></h2>
+  </div>
+  <div id="subsScreen">
+    <video id="subsPlayer" preload="auto"></video>
+    <img id="subsStill" alt="" hidden>
+    <p id="said" dir="auto"></p>
+  </div>
+  <p id="subsNote" class="muted" hidden></p>
+  <div class="line" dir="ltr">
+    <div class="track"></div>
+    <input id="subsSeek" class="seek" type="range" min="0" step="0.05" data-t-aria="Position">
+  </div>
+  <div class="row between">
+    <button id="subsPlayBtn" type="button" data-t>Play</button>
+    <span id="subsNow" class="muted" dir="ltr"></span>
+  </div>
+  <div class="sounds">
+    <h3 data-t>Subtitles</h3>
+    <div class="row">
+      <select id="words" data-t-aria="Subtitles"></select>
+      <p id="noWords" class="muted"></p>
+      <button id="wordsBtn" type="button" data-t>Choose a file</button>
+    </div>
+    <div id="ways" role="radiogroup" data-t-aria="Subtitles">
+      <label id="saveWay"><input type="radio" name="way" value="save"> <span data-t>Save them as a subtitle file</span></label>
+      <label id="addWay"><input type="radio" name="way" value="add"> <span data-t>Add them to the video. The player can show or hide them.</span></label>
+      <label><input type="radio" name="way" value="burn"> <span data-t>Burn them into the picture. They always show, on every player.</span></label>
+    </div>
+  </div>
+  <div class="row">
+    <button id="subsSaveBtn" type="button" class="primary" data-t>Save</button>
+    <p id="subsFormat" class="muted"></p>
+  </div>
+  <p id="subsMessage" class="error" role="status" hidden></p>
+</main>
+
 <main id="merge" hidden>
   <div class="row">
     <button id="mergeBackBtn" type="button" data-t>Back</button>
@@ -256,6 +295,7 @@
 <script src="cut.js"></script>
 <script src="edit.js"></script>
 <script src="sound.js"></script>
+<script src="subtitles.js"></script>
 <script src="merge.js"></script>
 </body>
 </html>

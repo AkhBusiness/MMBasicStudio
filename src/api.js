@@ -9,10 +9,13 @@ const call = (name, args) => invoke(name, args).then(
 window.api = {
   chooseFiles: () => call('choose_files'),
   chooseSound: () => call('choose_sound'),
+  chooseSubtitles: () => call('choose_subtitles'),
   convert: (file, wanted) => call('convert', { file, wanted }),
   cut: (file, part) => call('cut', { file, part }),
   edit: (file, fix, wanted) => call('edit', { file, fix, wanted }),
   sound: (file, mix, wanted) => call('sound', { file, mix, wanted }),
+  subtitle: (file, words, way, wanted) => call('subtitle', { file, words, way, wanted }),
+  lines: (file, words) => call('lines', { file, words }),
   merge: (files, wanted) => call('merge', { files, wanted }),
   details: (file) => call('details', { file }),
   still: (file, at) => call('still', { file, at }),
