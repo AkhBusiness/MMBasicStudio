@@ -52,10 +52,20 @@ fn friendly(stderr: &str) -> &'static str {
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     Mp4,
+    /// MP4 with H.265, which needs about half the size.
+    Hevc,
     Mkv,
     Webm,
+    Mov,
+    Avi,
+    Wmv,
+    Gif,
     Mp3,
     M4a,
+    Aac,
+    Ogg,
+    Opus,
+    Wma,
     Wav,
     Flac,
 }
@@ -64,9 +74,17 @@ use Format::*;
 impl Format {
     fn extension(self) -> &'static str {
         match self {
-            Mp4 => "mp4",
+            Mp4 | Hevc => "mp4",
             Mkv => "mkv",
             Webm => "webm",
+            Mov => "mov",
+            Avi => "avi",
+            Wmv => "wmv",
+            Gif => "gif",
+            Aac => "aac",
+            Ogg => "ogg",
+            Opus => "opus",
+            Wma => "wma",
             Mp3 => "mp3",
             M4a => "m4a",
             Wav => "wav",
@@ -74,20 +92,49 @@ impl Format {
         }
     }
     fn is_video(self) -> bool {
-        matches!(self, Mp4 | Mkv | Webm)
+        matches!(self, Mp4 | Hevc | Mkv | Webm | Mov | Avi | Wmv | Gif)
+    }
+    /// WAV and FLAC keep the sound exactly, so their size cannot be chosen.
+    fn is_exact(self) -> bool {
+        matches!(self, Wav | Flac)
+    }
+    /// The subtitles that a player can show or hide in this format.
+    fn words(self) -> Option<&'static str> {
+        match self {
+            Mp4 | Hevc | Mov => Some("mov_text"),
+            Webm => Some("webvtt"),
+            Mkv => Some("srt"),
+            _ => None,
+        }
+    }
+    /// How many bits the picture needs, compared with H.264.
+    fn hunger(self) -> f64 {
+        match self {
+            Hevc => 0.55,
+            Avi => 1.6,
+            Wmv => 2.0,
+            _ => 1.0,
+        }
     }
     /// Whether a video format can take this as it is, and play everywhere.
     fn holds_picture(self, v: &Stream) -> bool {
         match self {
-            Mp4 => v.codec == "h264" && matches!(v.pixels.as_str(), "yuv420p" | "yuvj420p"),
+            Mp4 | Mov => v.codec == "h264" && matches!(v.pixels.as_str(), "yuv420p" | "yuvj420p"),
+            Hevc => v.codec == "hevc" && matches!(v.pixels.as_str(), "yuv420p" | "yuvj420p" | "yuv420p10le"),
             Webm => matches!(v.codec.as_str(), "vp8" | "vp9" | "av1"),
+            Avi => v.codec == "mpeg4" && v.pixels == "yuv420p",
+            Wmv => matches!(v.codec.as_str(), "wmv1" | "wmv2" | "wmv3" | "vc1"),
+            Gif => false,
             _ => true,
         }
     }
     fn holds_sound(self, a: &Stream) -> bool {
         match self {
-            Mp4 => matches!(a.codec.as_str(), "aac" | "mp3"),
+            Mp4 | Hevc => matches!(a.codec.as_str(), "aac" | "mp3"),
+            Mov => a.codec == "aac",
             Webm => matches!(a.codec.as_str(), "opus" | "vorbis"),
+            Avi => matches!(a.codec.as_str(), "mp3" | "ac3"),
+            Wmv => matches!(a.codec.as_str(), "wmav1" | "wmav2" | "wmapro"),
             _ => true,
         }
     }
@@ -555,6 +602,43 @@ struct Budget {
     shrink: f64,
 }
 
+/// For a sound encoder: its name, and what it needs to take any sound.
+fn sound_encoder(format: Format, a: &Stream) -> (&'static str, Vec<String>) {
+    let mut filters: Vec<String> = vec![];
+    let codec = match format {
+        Mp3 | Avi => "libmp3lame",
+        Wma | Wmv => "wmav2",
+        Ogg => "libvorbis",
+        Opus | Webm => "libopus",
+        _ => "aac",
+    };
+    match codec {
+        "libopus" => filters.push("aformat=channel_layouts=7.1|5.1|stereo|mono".into()),
+        "libmp3lame" | "wmav2" if a.channels > 2 => filters.push("aformat=channel_layouts=stereo".into()),
+        _ => {}
+    }
+    match codec {
+        // These only work with certain numbers of samples.
+        "wmav2" if ![44_100, 48_000].contains(&a.sample_rate) => filters.push("aresample=48000".into()),
+        "libvorbis" if a.sample_rate < 32_000 || a.sample_rate > 48_000 => filters.push("aresample=48000".into()),
+        _ => {}
+    }
+    (codec, filters)
+}
+
+/// Turns the picture into the at most 256 colours of a GIF.
+fn gif_colours(frames: f64, pixels: f64, quality: Level) -> String {
+    let (colours, dots) = match quality {
+        Level::High => (256, "sierra2_4a"),
+        Level::Normal => (256, "bayer:bayer_scale=4"),
+        Level::Small => (96, "bayer:bayer_scale=5"),
+    };
+    // Choosing the colours for all pictures together makes a smaller file, but keeps every picture in
+    // memory until then. For long videos, each picture gets its own colours.
+    let (each, new) = if frames * pixels * 4.0 > 1e9 { (":stats_mode=single", ":new=1") } else { ("", "") };
+    format!("split[g1][g2];[g1]palettegen=max_colors={colours}{each}[g3];[g2][g3]paletteuse=dither={dots}{new}")
+}
+
 /// The part of the command that says what goes into the new file. With `copy`, whatever the new
 /// format can hold is copied as it is; without it, everything is encoded again. With `budget`,
 /// the bitrates are chosen so that the file takes about that many bytes.
@@ -564,7 +648,7 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
     let mut args: Vec<String> = vec![];
     let mut add = |text: &str| args.extend(text.split(' ').map(|part| part.replace(SPACE, " ")));
     let video = of("video").next();
-    let audio: Vec<_> = of("audio").collect();
+    let audio: Vec<_> = if format == Gif { vec![] } else { of("audio").collect() };
     let too_small = || Failure::new("This size is too small for this file. Choose a larger one.");
     // Bits per second for everything together, with a little kept for the file's own bookkeeping.
     let total = match budget {
@@ -583,32 +667,38 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
         let Some(a) = audio.first() else { return Err(Failure::new("This file has no sound.")) };
         add(&format!("-map 0:{}", a.index));
         let mut rate = sound_bitrate(a, wanted.sound);
-        if format == Mp3 {
+        if matches!(format, Mp3 | Wma) {
             rate = rate.min(320_000.0);
         }
-        if let Some(total) = total.filter(|_| matches!(format, Mp3 | M4a)) {
+        if let Some(total) = total.filter(|_| !format.is_exact()) {
             // MP3 only knows certain bitrates.
             let steps = [320.0, 256.0, 224.0, 192.0, 160.0, 128.0, 112.0, 96.0, 80.0, 64.0, 56.0, 48.0, 40.0, 32.0];
             rate = steps.into_iter().map(|k| k * 1000.0).find(|r| *r <= rate.min(total)).ok_or_else(too_small)?;
         }
-        let stereo = if a.channels > 2 { " -ac 2" } else { "" };
+        let (codec, needs) = sound_encoder(format, a);
+        let mut filters = sound;
         match (format, a.codec.as_str()) {
-            (Mp3, "mp3") | (M4a, "aac") if keep_sound(a) => add("-c:a copy"),
+            (Mp3, "mp3") | (M4a | Aac, "aac") | (Ogg, "vorbis") | (Opus, "opus") | (Wma, "wmav1" | "wmav2" | "wmapro") if keep_sound(a) => add("-c:a copy"),
             (M4a, "alac") if copy_sound && wanted.sound == Level::High => add("-c:a copy"),
             (Flac, "flac") if copy_sound => add("-c:a copy"),
-            (Mp3, _) => add(&format!("-c:a libmp3lame -b:a {rate:.0}{stereo}")),
-            (M4a, _) => add(&format!("-c:a aac -b:a {rate:.0}")),
-            (Flac, _) => add(&format!("-c:a flac -filter:a:0 {}", sound.iter().map(String::as_str).chain([FLAC_BLOCKS]).collect::<Vec<_>>().join(","))),
-            _ => add(if a.bits > 16 { "-c:a pcm_s24le" } else { "-c:a pcm_s16le" }),
+            (Flac, _) => {
+                filters.push(FLAC_BLOCKS.into());
+                add("-c:a flac");
+            }
+            (Wav, _) => add(if a.bits > 16 { "-c:a pcm_s24le" } else { "-c:a pcm_s16le" }),
+            _ => {
+                filters.extend(needs);
+                add(&format!("-c:a {codec} -b:a {rate:.0}"));
+            }
         }
-        if !sound.is_empty() && format != Flac {
-            add(&format!("-filter:a:0 {}", sound.join(",")));
+        if !filters.is_empty() {
+            add(&format!("-filter:a:0 {}", filters.join(",")));
         }
         if fast {
             add("-map_chapters -1");
         }
         let cover = media.streams.iter().find(|s| s.cover && matches!(s.codec.as_str(), "mjpeg" | "png"));
-        if let (Some(c), true, true) = (cover, copy || budget.is_some(), format != Wav) {
+        if let (Some(c), true, true) = (cover, copy || budget.is_some(), matches!(format, Mp3 | M4a | Flac)) {
             add(&format!("-map 0:{} -c:v copy -disposition:v:0 attached_pic", c.index));
         }
         return Ok(args);
@@ -631,16 +721,28 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
         && format.holds_picture(v);
     if keep {
         add("-c:v copy");
+        if format == Hevc {
+            add("-tag:v hvc1");
+        }
     } else {
         let mut left = None;
-        if let Some(total) = total {
+        // Pictures a second in a GIF.
+        let fps = v.fps.min(match wanted.quality { Level::High => 25.0, Level::Normal => 15.0, Level::Small => 10.0 });
+        if let (Some(b), Gif) = (budget, format) {
+            // A GIF has no bitrate. Its size follows from the picture's, so begin with a guess.
+            let guess = v.width * v.height * shrink * shrink * fps * media.duration / 8.0;
+            shrink *= (b.bytes / guess).sqrt().min(1.0) * b.shrink;
+            if side * shrink < 48.0 {
+                return Err(too_small());
+            }
+        } else if let Some(total) = total {
             let bits = total - audio.iter().map(|a| rate_of(a)).sum::<f64>();
             if bits < 60_000.0 {
                 return Err(too_small());
             }
             // A smaller sharp picture is better than a large one full of blocks.
             for h in [1080.0, 720.0, 480.0, 360.0, 240.0] {
-                if bits < 0.2 * good_bitrate(v.width * v.height * shrink * shrink, v.fps) {
+                if bits / format.hunger() < 0.2 * good_bitrate(v.width * v.height * shrink * shrink, v.fps) {
                     shrink = shrink.min(h / side);
                 }
             }
@@ -648,20 +750,49 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
             left = Some(bits);
         }
         let colours = colours(v);
-        let scale = if shrink < 1.0 { format!("round(iw*{shrink}/2)*2:round(ih*{shrink}/2)*2") } else { "trunc(iw/2)*2:trunc(ih/2)*2".into() };
-        add(&format!("-vf {colours}{}scale={scale},{}format=yuv420p", media.fix.picture(v.fps), media.burn.as_deref().unwrap_or_default()));
+        // The H.265 encoder only takes sides that 8 goes into. The edge is filled up, with a note to
+        // players not to show that part.
+        let (w, h) = if v.turned { (v.height, v.width) } else { (v.width, v.height) };
+        let [w, h] = [w, h].map(|n| ((n * shrink / 2.0 + if shrink < 1.0 { 0.5 } else { 0.01 }).floor() * 2.0).max(2.0));
+        let [right, bottom] = [w, h].map(|n| (n / 8.0).ceil() * 8.0 - n);
+        let filled = format == Hevc && right + bottom > 0.0;
+        let scale = if format == Hevc {
+            format!("{w}:{h}")
+        } else if shrink < 1.0 { format!("round(iw*{shrink}/2)*2:round(ih*{shrink}/2)*2") } else { "trunc(iw/2)*2:trunc(ih/2)*2".into() };
+        // These cannot say that their dots are wider than high.
+        let square = if v.dot != 1.0 && matches!(format, Avi | Wmv | Gif) { "scale=iw*sar:ih,setsar=1," } else { "" };
+        let end = if format == Gif {
+            format!("fps={},{}", rate(fps), gif_colours(fps * media.duration, v.width * v.height * shrink * shrink, wanted.quality))
+        } else if filled {
+            format!("pad={}:{},fillborders=right={right}:bottom={bottom}:mode=smear,format=yuv420p", w + right, h + bottom)
+        } else {
+            "format=yuv420p".into()
+        };
+        add(&format!("-vf {colours}{}{square}scale={scale},{}{end}", media.fix.picture(v.fps), media.burn.as_deref().unwrap_or_default()));
         let quality = if left.is_some() { Level::High } else { wanted.quality };
-        let rate = video_bitrate(v, shrink, media.bitrate, quality).min(left.unwrap_or(f64::MAX));
+        let bits = (video_bitrate(v, shrink, media.bitrate, quality) * format.hunger()).min(left.unwrap_or(f64::MAX));
+        if filled {
+            add(&format!("-bsf:v hevc_metadata=crop_right={right}:crop_bottom={bottom}"));
+        }
+        // Old formats show every picture for the same time.
+        let steady = rate(v.fps);
+        match format {
+            Hevc => add(&format!("-c:v libkvazaar -kvazaar-params preset=veryfast -b:v {bits:.0} -tag:v hvc1")),
+            Avi => add(&format!("-c:v mpeg4 -tag:v XVID -bf 2 -g 240 -b:v {bits:.0} -r {steady}")),
+            Wmv => add(&format!("-c:v wmv2 -g 240 -b:v {bits:.0} -r {steady}")),
+            Gif => add("-c:v gif"),
+            _ => {}
+        }
         if format == Webm {
             add("-c:v libvpx-vp9 -deadline good -cpu-used 4 -row-mt 1");
             match quality {
-                _ if left.is_some() => add(&format!("-b:v {rate:.0}")),
+                _ if left.is_some() => add(&format!("-b:v {bits:.0}")),
                 Level::High => add("-crf 24 -b:v 0"),
                 Level::Normal => add("-crf 32 -b:v 0"),
                 Level::Small => add("-crf 40 -b:v 0"),
             }
-        } else {
-            add(&format!("-c:v libopenh264 -profile:v high -b:v {rate:.0}"));
+        } else if matches!(format, Mp4 | Mkv | Mov) {
+            add(&format!("-c:v libopenh264 -profile:v high -b:v {bits:.0}"));
         }
     }
 
@@ -672,15 +803,15 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
             add(&format!("-c:a:{i} copy"));
             continue;
         }
-        let codec = if format == Webm { "libopus" } else { "aac" };
+        let (codec, needs) = sound_encoder(format, a);
+        let rate = if matches!(format, Avi | Wmv) { rate.min(320_000.0) } else { rate };
         add(&format!("-c:a:{i} {codec} -b:a:{i} {rate:.0}"));
-        let layout = (format == Webm).then(|| "aformat=channel_layouts=7.1|5.1|stereo|mono".to_owned());
-        let filters: Vec<_> = sound.iter().cloned().chain(layout).collect();
+        let filters: Vec<_> = sound.iter().cloned().chain(needs).collect();
         if !filters.is_empty() {
             add(&format!("-filter:a:{i} {}", filters.join(",")));
         }
     }
-    if format == Mp4 {
+    if matches!(format, Mp4 | Hevc | Mov) {
         add("-movflags +faststart");
     }
     if fast {
@@ -691,12 +822,9 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
 
     // Subtitles made of pictures only fit in MKV.
     let mut count = 0;
+    let Some(kind) = format.words() else { return Ok(args) };
     if media.more_words {
-        let codec = match format {
-            Mp4 => "mov_text",
-            Webm => "webvtt",
-            _ => "copy",
-        };
+        let codec = if format == Mkv { "copy" } else { kind };
         // Subtitles for a longer film would make this one longer.
         add(&format!("-map 1:0 -c:s:0 {codec} -disposition:s:0 default -t {:.3}", media.duration));
         count = 1;
@@ -706,9 +834,7 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
         let codec = match format {
             Mkv if s.codec == "mov_text" => "srt",
             Mkv if copy => "copy",
-            Mkv if text => "srt",
-            Mp4 if text => "mov_text",
-            Webm if text => "webvtt",
+            _ if text => kind,
             _ => continue,
         };
         add(&format!("-map 0:{} -c:s:{count} {codec}", s.index));
@@ -790,6 +916,13 @@ impl Source {
                     out.iter_mut().filter(|o| **o == label).for_each(|o| *o = format!("[{now}2]"));
                 }
                 _ => out.push(arg),
+            }
+        }
+        // A GIF leaves the sound out.
+        for (n, name) in [(MADE_PICTURE, 'v'), (MADE_SOUND, 'a')] {
+            let used = out.iter().any(|o| *o == format!("[{name}]") || *o == format!("[{name}2]"));
+            if !used && self.media.streams.iter().any(|s| s.index == n) {
+                graph += &format!(";[{name}]{}", if name == 'v' { "nullsink" } else { "anullsink" });
             }
         }
         let mut first = vec!["-filter_complex".into(), graph];
@@ -966,7 +1099,17 @@ impl Converter {
             JobError::Failed(_) => Failure::new("This is not a video or audio file, or it is damaged."),
             e => e.into(),
         })?;
-        Ok(parse(&json))
+        let mut media = parse(&json);
+        if json.contains("\"format_name\": \"aac\"") {
+            // These do not say how long they are, and ffprobe's guess can be far off. Reading one through is quick.
+            let mut args: Vec<OsString> = ["-v", "error", "-nostdin", "-progress", "pipe:1", "-i"].map(Into::into).into();
+            args.push(file.into());
+            args.extend(["-map", "0:a:0", "-c", "copy", "-f", "null", "-"].map(Into::into));
+            let mut meter = Meter::default();
+            job.run(&self.tools.join("ffmpeg.exe"), &args, |line| { meter.read(line, 0.0); })?;
+            media.duration = meter.at;
+        }
+        Ok(media)
     }
 
     pub fn convert(&self, file: &Path, wanted: &Wanted, folder: &Path, on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
@@ -986,6 +1129,9 @@ impl Converter {
         let mut media = self.look(file)?;
         let stem = format!("{} edited", file.file_stem().unwrap_or_default().to_string_lossy());
         let own = if mix.keep { media.sound() } else { None };
+        if wanted.format == Gif {
+            return Err(Failure::new("A GIF has no sound. Choose another format."));
+        }
         let sane = |v: f64| (0.0..=10.0).contains(&v);
         if !sane(mix.volume) || mix.music.as_ref().is_some_and(|m| !sane(m.volume)) {
             return Err(Failure::new("These changes cannot be made to this file."));
@@ -1088,6 +1234,9 @@ impl Converter {
         }
         if !wanted.format.is_video() {
             return Err(Failure::new("Choose a video format on the main screen first."));
+        }
+        if way == Way::Add && wanted.format.words().is_none() {
+            return Err(Failure::new("This format cannot hold subtitles. Burn them into the picture, or choose MP4, MKV, MOV or WebM on the main screen."));
         }
 
         let clean = Temporary::new(kind);
@@ -1248,7 +1397,7 @@ impl Converter {
         let bytes = files.iter().map(|f| size(f)).sum();
 
         if alike(&all, wanted) && wanted.fit.is_none_or(|mb| bytes < mb * 1e6 * 0.98) {
-            match self.save(folder, &stem, extension, |to| self.join_copies(files, &all, extension, to, &mut on_progress)) {
+            match self.save(folder, &stem, extension, |to| self.join_copies(files, &all, wanted, to, &mut on_progress)) {
                 Err(e) if !e.cancelled && e.error != "The disk is full." => {}
                 result => return result,
             }
@@ -1263,7 +1412,8 @@ impl Converter {
         self.save(folder, &stem, extension, |to| self.make(&source, wanted, to, on_progress))
     }
 
-    fn join_copies(&self, files: &[PathBuf], all: &[Media], extension: &str, to: &Path, on_progress: impl FnMut(Progress)) -> Result<(), Failure> {
+    fn join_copies(&self, files: &[PathBuf], all: &[Media], wanted: &Wanted, to: &Path, on_progress: impl FnMut(Progress)) -> Result<(), Failure> {
+        let extension = wanted.format.extension();
         let failed = || Failure::new("This file could not be converted. It may be damaged.");
         let list = std::env::temp_dir().join(format!("MMBasicStudio list {}.txt", std::process::id()));
         let lines = files.iter().map(|f| format!("file '{}'\n", f.to_string_lossy().replace('\'', "'\\''")));
@@ -1274,7 +1424,10 @@ impl Converter {
             args.extend(["-map".into(), format!("0:{}", s.index)]);
         }
         args.extend(["-c", "copy"].map(Into::into));
-        if extension == "mp4" {
+        if wanted.format == Hevc {
+            args.extend(["-tag:v", "hvc1"].map(Into::into));
+        }
+        if matches!(extension, "mp4" | "mov") {
             args.extend(["-movflags", "+faststart"].map(Into::into));
         }
         let total: f64 = all.iter().map(|m| m.duration).sum();
@@ -1304,7 +1457,7 @@ impl Converter {
     /// Makes a new file as long as the source's `media` says, trying again until it fits a size limit.
     fn make(&self, source: &Source, wanted: &Wanted, part: &Path, mut on_progress: impl FnMut(Progress)) -> Result<(), Failure> {
         let media = &source.media;
-        let limit = wanted.fit.filter(|_| !matches!(wanted.format, Wav | Flac)).map(|mb| mb * 1e6);
+        let limit = wanted.fit.filter(|_| !wanted.format.is_exact()).map(|mb| mb * 1e6);
         let mut budget = limit.map(|bytes| Budget { bytes, shrink: 1.0 });
         // Copying keeps the size, so with a limit it only helps when the file is small enough already.
         let mut copy = source.can_copy && limit.is_none_or(|l| source.bytes <= l);
@@ -1332,7 +1485,9 @@ impl Converter {
                     }
                     // The encoder keeps to its bitrate, unless the picture has more detail than that can
                     // hold. Then only a smaller picture helps.
-                    if wanted.format.is_video() && made > limit * 1.1 {
+                    if wanted.format == Gif {
+                        now.shrink *= (limit / made).sqrt() * 0.95;
+                    } else if wanted.format.is_video() && made > limit * 1.1 {
                         now.shrink *= 2.0 / 3.0;
                     } else {
                         now.bytes *= limit / made * 0.97;
@@ -1423,7 +1578,8 @@ mod tests {
             place.make("old.wmv", &format!("{PICTURE} {SOUND} -vf scale=640:360 -c:v wmv2 -c:a wmav2")),
         ];
         for source in &sources {
-            for (format, wanted) in [(Mp4, "h264 aac"), (Mkv, ""), (Webm, "vp9 opus"), (Mp3, "mp3"), (M4a, "aac"), (Wav, "pcm"), (Flac, "flac")] {
+            for (format, wanted) in [(Mp4, "h264 aac"), (Mkv, ""), (Webm, "vp9 opus"), (Mp3, "mp3"), (M4a, "aac"), (Wav, "pcm"), (Flac, "flac"),
+                (Hevc, "hevc aac"), (Mov, "h264 aac"), (Avi, "mpeg4 mp3"), (Wmv, "wmv2 wmav2"), (Gif, "gif"), (Aac, "aac"), (Ogg, "vorbis"), (Opus, "opus"), (Wma, "wmav2")] {
                 let mut last = None;
                 let file = c.convert(source, &ask(format), &place.out(), |p| last = p.percent).unwrap_or_else(|e| panic!("{source:?} {format:?}: {}", e.error));
                 let made = c.look(&file).unwrap();
@@ -1433,14 +1589,16 @@ mod tests {
                 let ok = match format {
                     Mp4 => found == "h264 aac" || found == "h264 mp3",
                     Mkv => made.streams.len() == 2,
+                    Hevc => found == "hevc aac" || found == "hevc mp3",
+                    Mov | Avi | Wmv | Gif => found == wanted,
                     _ => found.starts_with(wanted),
                 };
                 assert!(ok, "{file:?} has {found}");
             }
             assert!(source.exists());
         }
-        // Four sources, seven formats, and no unfinished files.
-        assert_eq!(fs::read_dir(place.out()).unwrap().count(), 28);
+        // Four sources, sixteen formats, and no unfinished files.
+        assert_eq!(fs::read_dir(place.out()).unwrap().count(), 64);
     }
 
     #[test]
@@ -1566,7 +1724,8 @@ mod tests {
         let place = Place::new("fit");
         let c = Converter::new(tools());
         let film = place.make("film.mp4", &format!("-f lavfi -i testsrc2=s=1280x720:r=25:d=10 -f lavfi -i anoisesrc=d=10 -vf noise=alls=25:allf=t,format=yuv420p -c:v libopenh264 -b:v 9M -c:a aac"));
-        for (format, mb) in [(Mp4, 3.0), (Mp4, 0.6), (Mkv, 1.5), (Webm, 1.0), (Mp3, 0.1), (M4a, 0.1)] {
+        for (format, mb) in [(Mp4, 3.0), (Mp4, 0.6), (Mkv, 1.5), (Webm, 1.0), (Mp3, 0.1), (M4a, 0.1),
+            (Hevc, 1.0), (Mov, 1.5), (Avi, 1.5), (Wmv, 1.5), (Gif, 2.0), (Aac, 0.1), (Ogg, 0.1), (Opus, 0.1), (Wma, 0.1)] {
             let made = bytes(&c.convert(&film, &Wanted { fit: Some(mb), ..ask(format) }, &place.out(), |_| {}).unwrap_or_else(|e| panic!("{format:?} {mb}: {}", e.error))) as f64 / 1e6;
             println!("{format:?}: asked {mb}, got {made:.2}");
             assert!(made <= mb && made > mb * 0.5, "{format:?} asked {mb}, got {made}");
@@ -1576,6 +1735,110 @@ mod tests {
         assert!(bytes(&same).abs_diff(bytes(&film)) < 20_000);
         for format in [Mp4, Mp3] {
             assert!(c.convert(&film, &Wanted { fit: Some(0.02), ..ask(format) }, &place.out(), |_| {}).unwrap_err().error.starts_with("This size is too small"));
+        }
+    }
+
+    #[test]
+    fn smaller_with_h265() {
+        let place = Place::new("h265");
+        let c = Converter::new(tools());
+        let film = place.make("film.mp4", "-f lavfi -i mandelbrot=s=1280x720:r=30 -f lavfi -i sine=d=4 -t 4 -c:v libopenh264 -b:v 12M -c:a aac");
+        let same = |file: &Path| {
+            let out = ffmpeg().args(["-i"]).arg(file).arg("-i").arg(&film).args(["-lavfi", "ssim", "-f", "null", "-"]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stderr).into_owned();
+            text.split("All:").nth(1).and_then(|t| t.split(' ').next()).and_then(|t| t.parse::<f64>().ok()).unwrap()
+        };
+        // The small quality is never copied.
+        let h264 = c.convert(&film, &Wanted { quality: Level::Small, ..ask(Mp4) }, &place.out(), |_| {}).unwrap();
+        let h265 = c.convert(&film, &Wanted { quality: Level::Small, ..ask(Hevc) }, &place.out(), |_| {}).unwrap();
+        println!("H.264: {} bytes, {:.4}. H.265: {} bytes, {:.4}", bytes(&h264), same(&h264), bytes(&h265), same(&h265));
+        assert!(bytes(&h265) < bytes(&h264) * 7 / 10 && same(&h265) > same(&h264) - 0.01);
+        // H.265 that is there already is copied, with the name that Apple's players want.
+        let again = c.convert(&h265, &ask(Hevc), &place.out(), |_| {}).unwrap();
+        assert!(bytes(&again).abs_diff(bytes(&h265)) < 5_000);
+        let out = Command::new(tools().join("ffprobe.exe")).args("-v error -select_streams v -show_entries stream=codec_tag_string -of csv=p=0".split(' ')).arg(&again).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hvc1");
+        // Sides that 8 does not go into. The last lines must be the picture's, not the filled up part.
+        for (height, w, h) in [(480.0, 854.0, 480.0), (120.0, 214.0, 120.0), (350.0, 622.0, 350.0)] {
+            let [a, b] = [Hevc, Mp4].map(|format| c.convert(&film, &Wanted { height: Some(height), quality: Level::High, ..ask(format) }, &place.out(), |_| {}).unwrap());
+            let made = c.look(&a).unwrap();
+            assert_eq!((made.video().unwrap().width, made.video().unwrap().height), (w, h));
+            for edge in ["crop=iw:2:0:ih-2", "crop=2:ih:iw-2:0"] {
+                assert!(is(colour_at(&a, 3.0, edge), colour_at(&b, 3.0, edge)), "{height} {edge}");
+            }
+        }
+        let crop = Fix { turns: 1, crop: Some(Crop { x: 0.1, y: 0.13, w: 0.71, h: 0.57 }), ..Fix::default() };
+        let [a, b] = [Hevc, Mp4].map(|format| c.look(&c.edit(&film, crop, &ask(format), &place.out(), |_| {}).unwrap()).unwrap());
+        let size = |m: &Media| (m.video().unwrap().width, m.video().unwrap().height);
+        assert!((size(&a).0 - size(&b).0).abs() <= 2.0 && (size(&a).1 - size(&b).1).abs() <= 2.0, "{:?} and {:?}", size(&a), size(&b));
+    }
+
+    #[test]
+    fn unusual_sources_to_new_formats() {
+        let place = Place::new("odd");
+        let c = Converter::new(tools());
+        // Few and many samples, one and six channels.
+        for (n, sound) in ["-ar 8000 -ac 1", "-ar 96000 -ac 2", "-ar 22050 -ac 2", "-ar 48000 -ac 6"].iter().enumerate() {
+            let song = place.make(&format!("song {n}.flac"), &format!("-f lavfi -i sine=d=3:r=96000 {sound}"));
+            for format in [Aac, Ogg, Opus, Wma] {
+                for level in [Level::High, Level::Small] {
+                    let file = c.convert(&song, &Wanted { sound: level, ..ask(format) }, &place.out(), |_| {}).unwrap_or_else(|e| panic!("{sound} {format:?}: {}", e.error));
+                    let made = c.look(&file).unwrap();
+                    assert!((made.duration - 3.0).abs() < 0.3, "{file:?} lasts {}", made.duration);
+                    assert_eq!(made.streams.len(), 1);
+                    assert!(loudness(&file, 1.0) > -30.0, "{file:?}");
+                }
+            }
+        }
+        // Wide dots and uneven timing.
+        let old = place.make("old.mkv", "-f lavfi -i testsrc2=s=720x576:r=25:d=3 -vf select=not(eq(mod(n\\,5)\\,3)),setsar=64/45 -fps_mode vfr -c:v libopenh264");
+        for format in [Avi, Wmv, Gif] {
+            let made = c.look(&c.convert(&old, &ask(format), &place.out(), |_| {}).unwrap()).unwrap();
+            let (w, h) = made.video().unwrap().seen();
+            assert!((w - 1024.0).abs() < 3.0 && h == 576.0, "{format:?}: {w} x {h}");
+            assert!((made.duration - 3.0).abs() < 0.3, "{format:?} lasts {}", made.duration);
+        }
+    }
+
+    #[test]
+    fn new_formats_on_every_screen() {
+        let place = Place::new("screens");
+        let c = Converter::new(tools());
+        let red = place.make("red.mp4", "-f lavfi -i color=red:s=320x240:r=30:d=2 -f lavfi -i sine=d=2 -c:v libopenh264 -c:a aac");
+        let blue = place.make("blue.mkv", "-f lavfi -i color=blue:s=320x240:r=25:d=2 -c:v libopenh264");
+        let words = place.0.join("words.srt");
+        fs::write(&words, "1\n00:00:00,000 --> 00:00:02,000\nHello\n").unwrap();
+        let words = Words { file: Some(words), track: None };
+        let mix = Mix { keep: true, volume: 0.5, even: false, music: Some(Music { file: red.clone(), volume: 1.0, repeat: true }) };
+        for format in [Hevc, Mov, Avi, Wmv, Gif] {
+            let failed = |e: Failure| -> PathBuf { panic!("{format:?}: {}", e.error) };
+            // Files of different kinds, and then what came out twice.
+            let merged = c.merge(&[red.clone(), blue.clone()], &ask(format), &place.out(), |_| {}).unwrap_or_else(failed);
+            let twice = c.merge(&[merged.clone(), merged.clone()], &ask(format), &place.out(), |_| {}).unwrap_or_else(failed);
+            assert!(is(colour(&merged, 1.0), RED) && is(colour(&merged, 3.0), BLUE), "{format:?}");
+            assert!(is(colour(&twice, 5.0), RED) && is(colour(&twice, 7.0), BLUE), "{format:?}: {:?}", colour(&twice, 5.0));
+            assert!((c.look(&twice).unwrap().duration - 8.0).abs() < 0.4);
+            let turned = c.edit(&red, Fix { turns: 1, speed: 2.0, ..Fix::default() }, &ask(format), &place.out(), |_| {}).unwrap_or_else(failed);
+            let made = c.look(&turned).unwrap();
+            assert!(made.video().unwrap().seen() == (240.0, 320.0) && (made.duration - 1.0).abs() < 0.2, "{format:?}");
+            c.subtitle(&red, &words, Way::Burn, &ask(format), &place.out(), |_| {}).unwrap_or_else(failed);
+            let sound = c.sound(&red, &mix, &ask(format), &place.out(), |_| {});
+            let added = c.subtitle(&red, &words, Way::Add, &ask(format), &place.out(), |_| {});
+            if format == Gif {
+                assert_eq!(sound.unwrap_err().error, "A GIF has no sound. Choose another format.");
+            } else {
+                assert!(loudness(&sound.unwrap(), 1.0) > -40.0);
+            }
+            if matches!(format, Hevc | Mov) {
+                assert_eq!(c.details(&added.unwrap()).unwrap().subtitles.len(), 1);
+            } else {
+                assert!(added.unwrap_err().error.starts_with("This format cannot hold subtitles."));
+            }
+        }
+        for format in [Aac, Ogg, Opus, Wma] {
+            assert!(loudness(&c.sound(&red, &mix, &ask(format), &place.out(), |_| {}).unwrap(), 1.0) > -40.0, "{format:?}");
+            let file = c.merge(&[red.clone(), red.clone()], &ask(format), &place.out(), |_| {}).unwrap();
+            assert!((c.look(&file).unwrap().duration - 4.0).abs() < 0.4, "{format:?}");
         }
     }
 
@@ -1764,7 +2027,7 @@ mod tests {
         let files = [red.clone(), blue.clone(), red.clone()];
         let all: Vec<_> = files.iter().map(|f| look(f)).collect();
         let direct = place.0.join("direct.mp4");
-        c.join_copies(&files, &all, "mp4", &direct, |_| {}).unwrap();
+        c.join_copies(&files, &all, &ask(Mp4), &direct, |_| {}).unwrap();
         for file in [direct, c.merge(&files, &ask(Mkv), &place.out(), |_| {}).unwrap()] {
             assert!((look(&file).duration - 6.0).abs() < 0.2);
             assert!(is(colour(&file, 1.0), RED) && is(colour(&file, 3.0), BLUE) && is(colour(&file, 5.0), RED), "{file:?}");

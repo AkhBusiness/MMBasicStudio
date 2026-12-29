@@ -13,8 +13,9 @@ async function openSound(path) {
   if (!now) return
   const file = await lookAt(path)
   if (!file) return
-  if (isVideo() && !file.video) {
-    say('This file has no video. Choose an audio format.')
+  const problem = isGif() ? 'A GIF has no sound. Choose another format.' : isVideo() && !file.video ? 'This file has no video. Choose an audio format.' : ''
+  if (problem) {
+    say(problem)
     return $('message').scrollIntoView({ block: 'nearest' })
   }
   sound = { ...file, video: file.video && isVideo(), music: null, wanted: now }

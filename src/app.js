@@ -16,7 +16,7 @@ function clock(s) {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = String(s % 60).padStart(2, '0')
   return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`
 }
-const nameOf = (format) => (format === 'webm' ? 'WebM' : format.toUpperCase())
+const nameOf = (format) => ({ webm: 'WebM', hevc: 'MP4 H.265' })[format] ?? format.toUpperCase()
 
 // A small file is shown as 0.35, a large one as 120.4. Rounded up, so that a limit never looks broken by rounding.
 const megabytes = (bytes) => (bytes < 1e6 ? Math.ceil(bytes / 1e4) / 100 : Math.round(bytes / 1e5) / 10)
@@ -24,7 +24,9 @@ const megabytes = (bytes) => (bytes < 1e6 ? Math.ceil(bytes / 1e4) / 100 : Math.
 // ---- What to make ----
 
 const CHOICES = ['format', 'quality', 'height', 'sound']
-const isVideo = () => ['mp4', 'mkv', 'webm'].includes($('format').value)
+const VIDEO = ['mp4', 'hevc', 'mkv', 'webm', 'mov', 'avi', 'wmv', 'gif']
+const isVideo = () => VIDEO.includes($('format').value)
+const isGif = () => $('format').value === 'gif'
 const isExact = () => ['wav', 'flac'].includes($('format').value)
 
 // Arabic digits work too.
@@ -40,10 +42,16 @@ function limit() {
 // WAV and FLAC keep the sound exactly, so there is nothing to choose for them.
 function showChoices() {
   $('qualityRow').hidden = $('heightRow').hidden = !isVideo()
-  $('soundRow').hidden = $('fitRow').hidden = isExact()
+  $('soundRow').hidden = isExact() || isGif()
+  $('fitRow').hidden = isExact()
   const limited = limit() !== null
-  $('quality').disabled = limited && isVideo()
-  $('hint').textContent = limited && isVideo() ? t('The quality is chosen to fit this size. The picture is made smaller if needed.') : ''
+  // A limit makes a GIF smaller in size only. Its quality can still be chosen.
+  $('quality').disabled = limited && isVideo() && !isGif()
+  $('hint').textContent = [
+    $('format').value === 'hevc' && t('About half the size of a normal MP4. It takes longer to make, and some older devices cannot play it.'),
+    isGif() && t('A GIF has no sound, and its file gets large. Use it for short videos, with a small picture size.'),
+    limited && isVideo() && t(isGif() ? 'The picture is made smaller to fit this size.' : 'The quality is chosen to fit this size. The picture is made smaller if needed.')
+  ].filter(Boolean).join(' ')
 }
 
 // What is chosen now, or null after saying what is wrong with it.

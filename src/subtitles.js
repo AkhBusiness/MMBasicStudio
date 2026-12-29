@@ -126,7 +126,10 @@ $('subsSaveBtn').addEventListener('click', () => {
   if (!chosen) return saySubs('Choose subtitles first.')
   if (chosen.error) return saySubs(chosen.error)
   const how = way()
-  if (how !== 'save' && !['mp4', 'mkv', 'webm'].includes(now.format)) return saySubs('Choose a video format on the main screen first.')
+  if (how !== 'save' && !VIDEO.includes(now.format)) return saySubs('Choose a video format on the main screen first.')
+  if (how === 'add' && ['avi', 'wmv', 'gif'].includes(now.format)) {
+    return saySubs('This format cannot hold subtitles. Burn them into the picture, or choose MP4, MKV, MOV or WebM on the main screen.')
+  }
   closeSubs()
   addSubtitles(path, source(chosen), how, now)
 })

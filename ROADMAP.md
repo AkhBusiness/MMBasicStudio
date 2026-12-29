@@ -12,8 +12,8 @@ A simple app to convert, cut and merge video and audio. Fixes in between raise t
 | 0.5.0 | Picture fixes: rotate, flip, crop, change the speed | Done |
 | 0.6.0 | Sound: volume, make loudness even, remove the sound, replace it or add music | Done |
 | 0.7.0 | Subtitles: add a subtitle file to a video, burn it into the picture, or save it out | Done |
-| 0.8.0 | More formats: AVI, MOV, WMV, GIF, OGG, OPUS, WMA and AAC, and smaller H.265 video | Next |
-| 0.9.0 | Speed and comfort: use the graphics card, keep the list after closing, notice when finished, notice about new versions | Planned |
+| 0.8.0 | More formats: AVI, MOV, WMV, GIF, OGG, OPUS, WMA and AAC, and smaller H.265 video | Done |
+| 0.9.0 | Speed and comfort: use the graphics card, keep the list after closing, notice when finished, notice about new versions | Next |
 | 1.0.0 | First public release, once all of the above work | Planned |
 
 ## Compared with Format Factory
