@@ -25,9 +25,11 @@ const megabytes = (bytes) => (bytes < 1e6 ? Math.ceil(bytes / 1e4) / 100 : Math.
 
 const CHOICES = ['format', 'quality', 'height', 'sound']
 const VIDEO = ['mp4', 'hevc', 'mkv', 'webm', 'mov', 'avi', 'wmv', 'gif']
-const isVideo = () => VIDEO.includes($('format').value)
-const isGif = () => $('format').value === 'gif'
-const isExact = () => ['wav', 'flac'].includes($('format').value)
+const isVideo = (format = $('format').value) => VIDEO.includes(format)
+const isGif = (format = $('format').value) => format === 'gif'
+const isExact = (format) => ['wav', 'flac'].includes(format)
+// The format on top, and those that files on the list have of their own.
+const formats = () => [$('format').value, ...files.filter((f) => f.format && canPickFormat(f)).map((f) => f.format)]
 
 // Arabic digits work too.
 const plainNumber = (text) => text.trim().replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[,٫]/, '.')
@@ -35,27 +37,30 @@ const plainNumber = (text) => text.trim().replace(/[٠-٩]/g, (d) => '٠١٢٣٤
 // The size limit as a number, null when there is none, or NaN when it makes no sense.
 function limit() {
   const text = plainNumber($('fit').value)
-  if (!text || isExact()) return null
+  if (!text || formats().every(isExact)) return null
   return /^\d*\.?\d+$/.test(text) && Number(text) > 0 ? Number(text) : NaN
 }
 
 // WAV and FLAC keep the sound exactly, so there is nothing to choose for them.
 function showChoices() {
-  $('qualityRow').hidden = $('heightRow').hidden = !isVideo()
-  $('soundRow').hidden = isExact() || isGif()
-  $('fitRow').hidden = isExact()
+  const used = formats(), video = used.some((f) => isVideo(f)), gif = used.some((f) => isGif(f))
+  // A video that is not a GIF.
+  const film = used.some((f) => isVideo(f) && !isGif(f))
+  $('qualityRow').hidden = $('heightRow').hidden = !video
+  $('soundRow').hidden = used.every((f) => isExact(f) || isGif(f))
+  $('fitRow').hidden = used.every(isExact)
   const limited = limit() !== null
   // A limit makes a GIF smaller in size only. Its quality can still be chosen.
-  $('quality').disabled = limited && isVideo() && !isGif()
+  $('quality').disabled = limited && video && !gif
   $('hint').textContent = [
-    $('format').value === 'hevc' && t('About half the size of a normal MP4. It can take longer to make, and some older devices cannot play it.'),
-    isGif() && t('A GIF has no sound, and its file gets large. Use it for short videos, with a small picture size.'),
-    limited && isVideo() && t(isGif() ? 'The picture is made smaller to fit this size.' : 'The quality is chosen to fit this size. The picture is made smaller if needed.')
+    used.includes('hevc') && t('About half the size of a normal MP4. It can take longer to make, and some older devices cannot play it.'),
+    gif && t('A GIF has no sound, and its file gets large. Use it for short videos, with a small picture size.'),
+    limited && video && t(!film ? 'The picture is made smaller to fit this size.' : 'The quality is chosen to fit this size. The picture is made smaller if needed.')
   ].filter(Boolean).join(' ')
 }
 
-// What is chosen now, or null after saying what is wrong with it.
-function wanted() {
+// What is chosen now, or null after saying what is wrong with it. `own` is a file's own format, if it has one.
+function wanted(own) {
   const fit = limit()
   if (Number.isNaN(fit)) {
     say('Type a size in MB, such as 25.')
@@ -63,7 +68,7 @@ function wanted() {
     return null
   }
   say('')
-  return { format: $('format').value, quality: $('quality').value, height: Number($('height').value) || null, sound: $('sound').value, fit }
+  return { format: own || $('format').value, quality: $('quality').value, height: Number($('height').value) || null, sound: $('sound').value, fit }
 }
 
 // In Arabic, an invisible mark keeps the parts in reading order around names such as MP4.
@@ -73,7 +78,7 @@ const dot = () => (language === 'ar' ? ' \u200f· ' : ' · ')
 
 // States: ready, waiting, active, done, failed, cancelled, and stopped: not finished when the app was closed
 const BUTTONS = {
-  ready: [['Cut', (file) => openCut(file.path)], ['Edit', (file) => openEdit(file.path)], ['Sound', (file) => openSound(file.path)], ['Subtitles', (file) => openSubs(file.path)], ['Remove', remove]],
+  ready: [['Cut', (file) => openCut(file.path)], ['Edit', (file) => openEdit(file.path, file.format)], ['Sound', (file) => openSound(file.path, file.format)], ['Subtitles', (file) => openSubs(file.path, file.format)], ['Remove', remove]],
   waiting: [['Remove', remove]],
   active: [['Cancel', cancel]],
   done: [['Show in folder', show], ['Remove', remove]],
@@ -87,18 +92,23 @@ function add(paths) {
   for (const path of paths) {
     // A file that is still to be converted is not added twice.
     if (files.some((f) => f.path === path && !isJob(f) && ['ready', 'waiting', 'active'].includes(f.state))) continue
-    setState(newFile(path), 'ready')
+    setState(Object.assign(newFile(path), { picked: true }), 'ready')
   }
 }
 
 function newFile(path) {
   const make = (tag, className) => Object.assign(document.createElement(tag), { className })
-  const file = { path, row: make('li', 'item'), label: make('span', 'name'), status: make('span', 'state muted'), actions: make('div', 'actions'), bar: make('progress', '') }
+  const file = { path, row: make('li', 'item'), label: make('span', 'name'), status: make('span', 'state muted'), actions: make('div', 'actions'), bar: make('progress', ''), box: make('input', ''), choice: make('select', '') }
   file.label.dir = 'auto'
   file.label.textContent = path.split(/[\\/]/).pop()
   file.label.title = path
   file.bar.max = 100
-  file.row.append(file.label, file.status, file.actions, file.bar)
+  file.box.type = 'checkbox'
+  file.box.addEventListener('change', () => { file.picked = file.box.checked; say(''); showList() })
+  file.choice.addEventListener('change', () => { file.format = file.choice.value; showList() })
+  const second = make('div', 'second')
+  second.append(file.status, file.choice)
+  file.row.append(file.box, file.label, second, file.actions, file.bar)
   files.push(file)
   $('items').append(file.row)
   return file
@@ -155,6 +165,8 @@ function describeState(file) {
 
 function setState(file, state) {
   file.state = state
+  // What was selected is done once. After that it has to be selected again.
+  if (isGoing(file)) file.picked = false
   file.progress = null
   file.bar.hidden = state !== 'active'
   file.bar.removeAttribute('value')
@@ -162,7 +174,23 @@ function setState(file, state) {
   showList()
 }
 
+// Something made on another screen already has its format.
+const canStart = (f) => ['ready', 'failed', 'cancelled', 'stopped'].includes(f.state)
+const canPickFormat = (f) => !isJob(f) && canStart(f)
+
+function showFormat(file) {
+  file.choice.hidden = !canPickFormat(file)
+  if (file.choice.hidden) return
+  const same = new Option(t('{format} (as above)', { format: nameOf($('format').value) }), '')
+  file.choice.replaceChildren(same, ...$('format').cloneNode(true).children)
+  file.choice.value = file.format ?? ''
+  file.choice.ariaLabel = t('Convert to')
+}
+
 function showFile(file) {
+  showFormat(file)
+  file.box.disabled = isGoing(file)
+  file.box.ariaLabel = t('Select this file')
   file.status.textContent = describe(file)
   file.status.classList.toggle('error', file.state === 'failed')
   file.actions.replaceChildren(...BUTTONS[file.state].map(([label, action]) => {
@@ -179,7 +207,18 @@ const isOver = (f) => f.state === 'done' || f.state === 'cancelled'
 const isGoing = (f) => f.state === 'waiting' || f.state === 'active'
 function showList() {
   $('files').hidden = !files.length
-  $('mergeBtn').hidden = files.filter((f) => f.state === 'ready').length < 2
+  const ready = files.filter((f) => f.state === 'ready'), free = files.filter((f) => !isGoing(f)), picked = free.filter((f) => f.picked)
+  for (const f of files) f.box.checked = !!f.picked
+  $('pickRow').hidden = files.length < 2
+  $('pickAll').disabled = !free.length
+  $('pickAll').checked = !!free.length && picked.length === free.length
+  $('pickAll').indeterminate = !!picked.length && picked.length < free.length
+  $('dropBtn').disabled = !picked.length
+  $('mergeBtn').hidden = ready.length < 2
+  $('mergeBtn').disabled = ready.filter((f) => f.picked).length < 2
+  const count = picked.filter(canStart).length
+  $('convertBtn').textContent = t('Convert') + (count ? ` (${count})` : '')
+  showChoices()
   $('stopBtn').hidden = files.filter(isGoing).length < 2
   $('clearBtn').hidden = !files.some(isOver)
   saveList()
@@ -199,7 +238,7 @@ function cancel(file) {
 }
 function retry(file) {
   if (!isJob(file)) {
-    const now = wanted()
+    const now = wanted(file.format)
     if (!now) return
     file.wanted = now
   }
@@ -226,8 +265,8 @@ async function saveList() {
     // Everything that is done in one go is on the list by then.
     await null
     changed = false
-    const r = await window.api.saveList(files.map(({ path, part, merge, fix, mix, words, way, wanted, state, error, bytes, saved }) =>
-      ({ path, part, merge, fix, mix, words, way, wanted, state, error, bytes, saved })))
+    const r = await window.api.saveList(files.map(({ path, part, merge, fix, mix, words, way, wanted, state, error, bytes, saved, picked, format }) =>
+      ({ path, part, merge, fix, mix, words, way, wanted, state, error, bytes, saved, picked, format })))
     if (r.error) say(r.error)
     await new Promise((done) => setTimeout(done, 300))
   }
@@ -240,6 +279,9 @@ async function loadList() {
     if (typeof known.path !== 'string' || !BUTTONS[state] || (state === 'done' && known.saved === null)) continue
     const file = Object.assign(newFile(known.path), known)
     if (file.merge) nameMerge(file)
+    // What was still to be done is selected, so that one press of Convert goes on with it.
+    file.picked ||= isGoing({ state }) || (state === 'ready' && file.picked === undefined)
+    if (![...$('format').options].some((o) => o.value === file.format)) file.format = ''
     setState(file, !isGoing({ state }) ? state : isJob(file) ? 'stopped' : 'ready')
   }
   loaded = true
@@ -298,16 +340,21 @@ window.api.onProgress((p) => {
 })
 
 $('convertBtn').addEventListener('click', () => {
-  const ready = files.filter((f) => f.state === 'ready')
-  if (!ready.length) return say('Add files first.')
-  const now = wanted()
-  if (!now) return
-  for (const file of ready) {
-    file.wanted = now
+  const chosen = files.filter((f) => f.picked && canStart(f))
+  if (!chosen.length) return say(files.some(canStart) ? 'Select the files to convert first.' : 'Add files first.')
+  if (!wanted()) return
+  for (const file of chosen) {
+    if (!isJob(file)) file.wanted = wanted(file.format)
     setState(file, 'waiting')
   }
   work()
 })
+$('pickAll').addEventListener('change', () => {
+  for (const file of files) if (!isGoing(file)) file.picked = $('pickAll').checked
+  say('')
+  showList()
+})
+$('dropBtn').addEventListener('click', () => files.filter((f) => f.picked && !isGoing(f)).forEach(remove))
 $('stopBtn').addEventListener('click', () => files.filter(isGoing).forEach(cancel))
 $('clearBtn').addEventListener('click', () => files.filter(isOver).forEach(remove))
 
@@ -377,6 +424,7 @@ function setLanguage(code) {
   showMerge()
   showNews()
   files.forEach(showFile)
+  showList()
 }
 async function keep(key, value) {
   const r = await window.api.setSetting(key, value)
@@ -386,7 +434,7 @@ $('language').addEventListener('change', () => {
   setLanguage($('language').value)
   keep('language', language)
 })
-for (const key of CHOICES) $(key).addEventListener('change', () => { showChoices(); keep(key, $(key).value) })
+for (const key of CHOICES) $(key).addEventListener('change', () => { showChoices(); files.forEach(showFormat); keep(key, $(key).value) })
 $('fit').addEventListener('input', showChoices)
 
 async function start() {

@@ -9,6 +9,7 @@ There is no public release yet. What is planned is in the [roadmap](ROADMAP.md).
 ## What it does
 
 - **Convert** to MP4, MKV, WebM, MOV, AVI, WMV or GIF, or to MP3, M4A, AAC, OGG, OPUS, WMA, WAV or FLAC, many files one after another
+- Select which files to convert, and give a file its own format
 - Make smaller MP4 files with H.265
 - Choose the quality and the picture size, or make the file fit in a size you type
 - **Cut** a part out of a video or audio file: play it, mark the start and the end, save

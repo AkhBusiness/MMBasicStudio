@@ -8,17 +8,17 @@ function saySound(text) {
   $('soundMessage').hidden = !text
 }
 
-async function openSound(path) {
-  const now = wanted()
+async function openSound(path, own) {
+  const now = wanted(own)
   if (!now) return
   const file = await lookAt(path)
   if (!file) return
-  const problem = isGif() ? 'A GIF has no sound. Choose another format.' : isVideo() && !file.video ? 'This file has no video. Choose an audio format.' : ''
+  const problem = isGif(now.format) ? 'A GIF has no sound. Choose another format.' : isVideo(now.format) && !file.video ? 'This file has no video. Choose an audio format.' : ''
   if (problem) {
     say(problem)
     return $('message').scrollIntoView({ block: 'nearest' })
   }
-  sound = { ...file, video: file.video && isVideo(), music: null, wanted: now }
+  sound = { ...file, video: file.video && isVideo(now.format), music: null, wanted: now }
   $('soundName').textContent = $('soundName').title = path.split(/[\\/]/).pop()
   $('keepSound').checked = true
   $('evenSound').checked = false

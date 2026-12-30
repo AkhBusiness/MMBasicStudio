@@ -8,8 +8,8 @@ function saySubs(text) {
   $('subsMessage').hidden = !text
 }
 
-async function openSubs(path) {
-  const now = wanted()
+async function openSubs(path, own) {
+  const now = wanted(own)
   if (!now) return
   const file = await lookAt(path)
   if (!file) return

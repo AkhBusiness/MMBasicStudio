@@ -10,18 +10,18 @@ function sayEdit(text) {
   $('editMessage').hidden = !text
 }
 
-async function openEdit(path) {
-  const now = wanted()
+async function openEdit(path, own) {
+  const now = wanted(own)
   if (!now) return
   const file = await lookAt(path)
   if (!file) return
-  const problem = isVideo() && !file.video ? 'This file has no video. Choose an audio format.' : !isVideo() && !file.sound ? 'This file has no sound.' : ''
+  const problem = isVideo(now.format) && !file.video ? 'This file has no video. Choose an audio format.' : !isVideo(now.format) && !file.sound ? 'This file has no sound.' : ''
   if (problem) {
     say(problem)
     return $('message').scrollIntoView({ block: 'nearest' })
   }
   // When only the sound is saved, there is no picture to change.
-  edit = { ...file, video: file.video && isVideo(), ...UNCHANGED, wanted: now }
+  edit = { ...file, video: file.video && isVideo(now.format), ...UNCHANGED, wanted: now }
   $('editName').textContent = $('editName').title = path.split(/[\\/]/).pop()
   $('speed').value = '1'
   $('home').hidden = true

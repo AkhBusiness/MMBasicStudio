@@ -20,6 +20,15 @@ header h1 { margin: 0; }
 #files .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 #files button, footer button { height: 32px; padding: 0 10px; font-size: 13px; }
 #items { list-style: none; margin: 12px 0 0; padding: 0; }
+#pickRow { margin-top: 12px; min-height: 32px; }
+.pick { display: flex; align-items: center; gap: 12px; margin: 0; font-size: 13px; font-weight: 400; }
+#files input[type="checkbox"] { flex: none; width: 18px; height: 18px; margin: 0; padding: 0; accent-color: var(--accent); }
+#items .item { grid-template-columns: 18px 1fr auto; }
+#items .item input { grid-column: 1; grid-row: 1 / span 2; }
+#items .name, #items .second { grid-column: 2; }
+#items .item .actions { grid-column: 3; }
+.second { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+.second select { flex: none; max-width: 100%; height: 28px; padding: 0 8px; font-size: 13px; }
 .item { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
 /* A name keeps its own direction, but lines up with the rest of the page. */
 .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; text-align: left; }
@@ -28,6 +37,11 @@ header h1 { margin: 0; }
 .state.error { color: var(--error); }
 .item .actions { grid-column: 2; grid-row: 1 / span 2; }
 .item progress { grid-column: 1 / -1; margin: 6px 0 0; }
+
+/* In a narrow window the buttons go under the name, so that it can be read. */
+@media (max-width: 660px) {
+  #items .item .actions { grid-column: 2 / -1; grid-row: auto; justify-content: flex-start; margin-top: 6px; }
+}
 
 #cut, #edit, #sound-screen, #subs-screen { display: flex; flex-direction: column; gap: 14px; }
 #cut .name, #edit .name, #sound-screen .name, #subs-screen .name { flex: 1; margin: 0; }

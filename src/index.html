@@ -85,7 +85,7 @@
     </div>
   </div>
   <p id="hint" class="muted"></p>
-  <button id="convertBtn" class="primary" data-t>Convert</button>
+  <button id="convertBtn" class="primary">Convert</button>
   <p id="message" role="status" hidden></p>
 
   <section id="files" hidden>
@@ -96,6 +96,10 @@
         <button id="stopBtn" data-t>Stop all</button>
         <button id="clearBtn" data-t>Clear finished</button>
       </div>
+    </div>
+    <div id="pickRow" class="row between">
+      <label class="pick"><input id="pickAll" type="checkbox"> <span data-t>Select all</span></label>
+      <button id="dropBtn" data-t>Remove selected</button>
     </div>
     <ul id="items"></ul>
   </section>
