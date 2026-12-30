@@ -1,6 +1,6 @@
 [package]
 name = "mmbasicstudio"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 publish = false
 
@@ -14,6 +14,7 @@ serde_json = "1"
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+tauri-winrt-notification = "0.9"
 
 [profile.release]
 codegen-units = 1

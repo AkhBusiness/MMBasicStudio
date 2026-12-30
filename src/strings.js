@@ -18,7 +18,7 @@ const ARABIC = {
   'The quality is chosen to fit this size. The picture is made smaller if needed.': 'تُختار الجودة لتناسب هذا الحجم، وتُصغَّر الصورة إذا لزم الأمر.',
   'The picture is made smaller to fit this size.': 'تُصغَّر الصورة لتناسب هذا الحجم.',
   'MP4 H.265 (smaller)': 'MP4 H.265 (أصغر)',
-  'About half the size of a normal MP4. It takes longer to make, and some older devices cannot play it.': 'نحو نصف حجم MP4 العادي. يستغرق إنشاؤه وقتًا أطول، وبعض الأجهزة القديمة لا تشغّله.',
+  'About half the size of a normal MP4. It can take longer to make, and some older devices cannot play it.': 'نحو نصف حجم MP4 العادي. قد يستغرق إنشاؤه وقتًا أطول، وبعض الأجهزة القديمة لا تشغّله.',
   'A GIF has no sound, and its file gets large. Use it for short videos, with a small picture size.': 'لا صوت في GIF، ويكون حجم الملف كبيرًا. استخدمه لمقاطع قصيرة وبصورة صغيرة.',
   'A GIF has no sound. Choose another format.': 'لا صوت في GIF. اختر صيغة أخرى.',
   'This format cannot hold subtitles. Burn them into the picture, or choose MP4, MKV, MOV or WebM on the main screen.': 'لا يمكن لهذه الصيغة أن تحمل ترجمة. ادمجها في الصورة، أو اختر MP4 أو MKV أو MOV أو WebM من الشاشة الرئيسية.',
@@ -119,6 +119,16 @@ const ARABIC = {
   '{time} left': 'متبقٍ {time}',
   'Saved as {format}': 'تم الحفظ بصيغة {format}',
   'Cancelled': 'أُلغي',
+  'Not finished': 'لم يكتمل',
+  'Start': 'بدء',
+  'Finished': 'اكتمل',
+  'Not successful': 'لم ينجح',
+  'All files are finished': 'اكتملت كل الملفات',
+  '{count} saved': 'تم حفظ: {count}',
+  '{count} not successful': 'لم ينجح: {count}',
+  'MMBasicStudio {version} is available.': 'يتوفر الإصدار {version} من MMBasicStudio.',
+  'Get it': 'الحصول عليه',
+  'Later': 'لاحقًا',
   'Add files first.': 'أضف ملفات أولًا.',
 
   // From the app itself (src-tauri).
@@ -134,6 +144,8 @@ const ARABIC = {
   'This size is too small for this file. Choose a larger one.': 'هذا الحجم صغير جدًا لهذا الملف. اختر حجمًا أكبر.',
   'This file does not say how long it is, so its size cannot be chosen.': 'مدة هذا الملف غير معروفة، فلا يمكن اختيار حجمه.',
   'Could not save the folder choice.': 'تعذر حفظ اختيار المجلد.',
+  'Could not save the list.': 'تعذر حفظ القائمة.',
+  'Could not open the download page.': 'تعذر فتح صفحة التنزيل.',
   'Could not save the setting.': 'تعذر حفظ الإعداد.',
   'Could not open the folder.': 'تعذر فتح المجلد.'
 }

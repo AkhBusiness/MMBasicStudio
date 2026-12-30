@@ -1,6 +1,6 @@
 {
   "name": "mmbasicstudio",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Convert, cut, merge and edit video and audio files, on Windows",
   "private": true,
   "scripts": {

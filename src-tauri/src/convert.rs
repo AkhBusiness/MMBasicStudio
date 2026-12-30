@@ -3,6 +3,7 @@ use pmm_common::process::{Job, JobError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
@@ -114,6 +115,14 @@ impl Format {
             Avi => 1.6,
             Wmv => 2.0,
             _ => 1.0,
+        }
+    }
+    /// What a graphics card can encode for this format.
+    fn on_card(self) -> Option<&'static str> {
+        match self {
+            Mp4 | Mkv | Mov => Some("h264"),
+            Hevc => Some("hevc"),
+            _ => None,
         }
     }
     /// Whether a video format can take this as it is, and play everywhere.
@@ -641,8 +650,9 @@ fn gif_colours(frames: f64, pixels: f64, quality: Level) -> String {
 
 /// The part of the command that says what goes into the new file. With `copy`, whatever the new
 /// format can hold is copied as it is; without it, everything is encoded again. With `budget`,
-/// the bitrates are chosen so that the file takes about that many bytes.
-fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> Result<Vec<String>, Failure> {
+/// the bitrates are chosen so that the file takes about that many bytes. With `card`, that maker's
+/// graphics card encodes the picture.
+fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>, card: Option<&str>) -> Result<Vec<String>, Failure> {
     let format = wanted.format;
     let of = |kind: &'static str| media.streams.iter().filter(move |s| s.kind == kind && !s.cover);
     let mut args: Vec<String> = vec![];
@@ -755,7 +765,8 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
         let (w, h) = if v.turned { (v.height, v.width) } else { (v.width, v.height) };
         let [w, h] = [w, h].map(|n| ((n * shrink / 2.0 + if shrink < 1.0 { 0.5 } else { 0.01 }).floor() * 2.0).max(2.0));
         let [right, bottom] = [w, h].map(|n| (n / 8.0).ceil() * 8.0 - n);
-        let filled = format == Hevc && right + bottom > 0.0;
+        let card = card.zip(format.on_card());
+        let filled = format == Hevc && card.is_none() && right + bottom > 0.0;
         let scale = if format == Hevc {
             format!("{w}:{h}")
         } else if shrink < 1.0 { format!("round(iw*{shrink}/2)*2:round(ih*{shrink}/2)*2") } else { "trunc(iw/2)*2:trunc(ih/2)*2".into() };
@@ -765,6 +776,8 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
             format!("fps={},{}", rate(fps), gif_colours(fps * media.duration, v.width * v.height * shrink * shrink, wanted.quality))
         } else if filled {
             format!("pad={}:{},fillborders=right={right}:bottom={bottom}:mode=smear,format=yuv420p", w + right, h + bottom)
+        } else if card.is_some() {
+            "format=nv12".into()
         } else {
             "format=yuv420p".into()
         };
@@ -776,7 +789,16 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
         }
         // Old formats show every picture for the same time.
         let steady = rate(v.fps);
+        if let Some((maker, codec)) = card {
+            add(&format!("-c:v {codec}_{maker} -b:v {bits:.0}"));
+            add(if format == Hevc { "-tag:v hvc1" } else { "-profile:v high" });
+            if left.is_some() {
+                // Cards take more than they were given when the picture is busy.
+                add(&format!("-maxrate {bits:.0} -bufsize {:.0}", bits * 2.0));
+            }
+        }
         match format {
+            _ if card.is_some() => {}
             Hevc => add(&format!("-c:v libkvazaar -kvazaar-params preset=veryfast -b:v {bits:.0} -tag:v hvc1")),
             Avi => add(&format!("-c:v mpeg4 -tag:v XVID -bf 2 -g 240 -b:v {bits:.0} -r {steady}")),
             Wmv => add(&format!("-c:v wmv2 -g 240 -b:v {bits:.0} -r {steady}")),
@@ -791,7 +813,7 @@ fn plan(media: &Media, wanted: &Wanted, copy: bool, budget: Option<Budget>) -> R
                 Level::Normal => add("-crf 32 -b:v 0"),
                 Level::Small => add("-crf 40 -b:v 0"),
             }
-        } else if matches!(format, Mp4 | Mkv | Mov) {
+        } else if card.is_none() && matches!(format, Mp4 | Mkv | Mov) {
             add(&format!("-c:v libopenh264 -profile:v high -b:v {bits:.0}"));
         }
     }
@@ -1077,11 +1099,13 @@ pub struct Converter {
     reading: Mutex<()>,
     /// The unfinished file, while there is one.
     part: Mutex<Option<PathBuf>>,
+    /// The maker of the graphics card that can encode a codec, or None. Filled in when first needed.
+    cards: Mutex<HashMap<&'static str, Option<&'static str>>>,
 }
 
 impl Converter {
     pub fn new(tools: PathBuf) -> Self {
-        Self { tools, job: Job::default(), preview: Mutex::default(), reader: Job::default(), reading: Mutex::default(), part: Mutex::default() }
+        Self { tools, job: Job::default(), preview: Mutex::default(), reader: Job::default(), reading: Mutex::default(), part: Mutex::default(), cards: Mutex::default() }
     }
 
     fn look(&self, file: &Path) -> Result<Media, Failure> {
@@ -1454,6 +1478,31 @@ impl Converter {
         Ok(())
     }
 
+    /// Finds the graphics card for a codec by letting each kind encode a few pictures.
+    fn card(&self, codec: &'static str) -> Result<Option<&'static str>, Failure> {
+        #[cfg(test)]
+        if std::env::var_os("NO_CARD").is_some() {
+            return Ok(None);
+        }
+        if let Some(known) = self.cards.lock().unwrap().get(codec) {
+            return Ok(*known);
+        }
+        let mut found = None;
+        for maker in ["nvenc", "qsv", "amf"] {
+            let args = format!("-v error -nostdin -f lavfi -i testsrc2=s=640x360:d=0.2 -pix_fmt nv12 -c:v {codec}_{maker} -b:v 1M -f null -");
+            match self.job.run(&self.tools.join("ffmpeg.exe"), &args.split(' ').collect::<Vec<_>>(), |_| {}) {
+                Ok(()) => {
+                    found = Some(maker);
+                    break;
+                }
+                Err(JobError::Failed(_)) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        self.cards.lock().unwrap().insert(codec, found);
+        Ok(found)
+    }
+
     /// Makes a new file as long as the source's `media` says, trying again until it fits a size limit.
     fn make(&self, source: &Source, wanted: &Wanted, part: &Path, mut on_progress: impl FnMut(Progress)) -> Result<(), Failure> {
         let media = &source.media;
@@ -1462,8 +1511,14 @@ impl Converter {
         // Copying keeps the size, so with a limit it only helps when the file is small enough already.
         let mut copy = source.can_copy && limit.is_none_or(|l| source.bytes <= l);
         let mut tries = 0;
+        let mut try_card = true;
         loop {
-            let planned = plan(media, wanted, copy, budget)?;
+            let mut planned = plan(media, wanted, copy, budget, None)?;
+            let mut card = None;
+            if let Some(codec) = wanted.format.on_card().filter(|_| try_card && !planned.join(" ").contains("-c:v copy")) {
+                card = self.card(codec)?;
+                planned = plan(media, wanted, copy, budget, card)?;
+            }
             let mut args = source.feed(planned.clone());
             if let Some(skip) = source.skip {
                 args.extend(["-ss".into(), format!("{skip:.3}"), "-t".into(), format!("{:.3}", media.duration)]);
@@ -1493,8 +1548,10 @@ impl Converter {
                         now.bytes *= limit / made * 0.97;
                     }
                 }
+                // Cards refuse some picture sizes, and can be busy with something else.
+                Err(e) if card.is_some() && !e.cancelled && e.error != "The disk is full." => try_card = false,
                 // Some files have parts that cannot be copied into another format. Encoding them again works.
-                Err(e) if copy && !e.cancelled && e.error != "The disk is full." && plan(media, wanted, false, budget)? != planned => copy = false,
+                Err(e) if copy && !e.cancelled && e.error != "The disk is full." && plan(media, wanted, false, budget, None)? != planned => copy = false,
                 Err(e) => return Err(e),
             }
         }
@@ -1568,6 +1625,28 @@ mod tests {
     }
 
     #[test]
+    fn a_card_that_cannot_do_it_is_no_problem() {
+        let place = Place::new("card");
+        let source = place.make("clip.avi", &format!("{PICTURE} {SOUND} -c:v mpeg4 -c:a libmp3lame"));
+        // No PC has a card of this maker, and nothing asks for one when the picture is copied.
+        for format in [Mp4, Hevc, Mkv, Mov] {
+            let c = Converter::new(tools());
+            c.cards.lock().unwrap().insert(format.on_card().unwrap(), Some("none"));
+            for fit in [None, Some(0.4)] {
+                let file = c.convert(&source, &Wanted { fit, ..ask(format) }, &place.out(), |_| {}).unwrap();
+                let made = c.look(&file).unwrap();
+                assert!((made.duration - 3.0).abs() < 0.3 && made.video().unwrap().width == 640.0, "{file:?}");
+                assert!(fit.is_none_or(|mb| size(&file) <= mb * 1e6));
+            }
+        }
+        let c = Converter::new(tools());
+        let clip = c.convert(&source, &ask(Mp4), &place.out(), |_| {}).unwrap();
+        let c = Converter::new(tools());
+        c.convert(&clip, &ask(Mkv), &place.out(), |_| {}).unwrap();
+        assert!(c.cards.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn every_format_from_every_kind() {
         let place = Place::new("all");
         let c = Converter::new(tools());
@@ -1614,7 +1693,7 @@ mod tests {
             .arg(&film).status().unwrap();
         assert!(ok.success());
         let media = c.look(&film).unwrap();
-        let args = plan(&media, &ask(Mp4), true, None).unwrap().join(" ");
+        let args = plan(&media, &ask(Mp4), true, None, None).unwrap().join(" ");
         assert!(args.contains("-c:v copy") && args.contains("-c:a:0 copy"), "{args}");
         let one = c.convert(&film, &ask(Mp4), &place.out(), |_| {}).unwrap();
         let two = c.convert(&film, &ask(Mp4), &place.out(), |_| {}).unwrap();

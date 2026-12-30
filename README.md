@@ -17,6 +17,9 @@ There is no public release yet. What is planned is in the [roadmap](ROADMAP.md).
 - **Sound**: change the volume, make loudness even, remove the sound, replace it or add music
 - **Subtitles**: add a subtitle file to a video, burn it into the picture, or save the subtitles inside a video as a file
 - Copies without losing quality when the file allows it
+- Uses the graphics card (NVIDIA, Intel or AMD) to make MP4, MKV and MOV videos faster, when there is one that can
+- Keeps the list after closing, and tells you when everything is finished
+- Says when there is a new version. For that, it asks GitHub for the newest version number when it opens.
 - Light and dark theme
 
 Your own files are never changed. Every result is a new file.

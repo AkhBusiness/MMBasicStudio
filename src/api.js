@@ -27,6 +27,10 @@ window.api = {
   showFile: (id) => call('show_file', { id }),
   settings: () => call('settings'),
   setSetting: (key, value) => call('set_setting', { key, value }),
+  saveList: (items) => call('save_list', { items }),
+  loadList: () => call('load_list'),
+  notify: (title, text) => call('notify', { title, text }),
+  openRelease: () => call('open_release'),
   onProgress: (fn) => listen('progress', (e) => fn(e.payload)),
   onDrag: (over, drop) => {
     listen('tauri://drag-enter', () => over(true))

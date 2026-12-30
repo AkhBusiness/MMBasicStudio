@@ -3,17 +3,20 @@
 mod convert;
 
 use convert::{Converter, Details, Failure, Fix, Line, Mix, Part, Progress, Wanted, Way, Words};
-use pmm_common::settings::Settings;
+use pmm_common::{settings::Settings, store::Store};
 use serde::Serialize;
+use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 use tauri::{ipc::Response, AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
+use tauri_winrt_notification::Toast;
 
 struct Shared {
     converter: Converter,
     settings: Settings,
-    /// The files made since the app opened. The page knows them by their place in this list.
+    store: Store,
+    /// The files made, also those from the last time that are still on the list. The page knows them by their place in this list.
     saved: Mutex<Vec<PathBuf>>,
 }
 
@@ -163,12 +166,69 @@ fn show_file(id: usize, app: AppHandle, shared: State<Shared>) -> Result<(), Fai
     app.opener().reveal_item_in_dir(file).map_err(|_| Failure::new("Could not open the folder."))
 }
 
+/// The page knows the files made only by number, so their paths are added here and taken out again on loading.
+fn with_paths(items: &mut [Value], saved: &[PathBuf]) {
+    for item in items {
+        if let Some(file) = item["saved"].as_u64().and_then(|id| saved.get(id as usize)) {
+            item["file"] = json!(file);
+        }
+    }
+}
+
+fn with_numbers(items: &mut [Value], saved: &mut Vec<PathBuf>) {
+    for item in items {
+        let file = item["file"].take();
+        item["saved"] = file.as_str().map_or(Value::Null, |_| json!(saved.len()));
+        saved.extend(file.as_str().map(PathBuf::from));
+    }
+}
+
+#[tauri::command(async)]
+fn save_list(mut items: Vec<Value>, shared: State<Shared>) -> Result<(), Failure> {
+    items.retain(Value::is_object);
+    with_paths(&mut items, &shared.saved.lock().unwrap());
+    shared.store.save(&Value::Array(items)).map_err(|_| Failure::new("Could not save the list."))
+}
+
+#[tauri::command(async)]
+fn load_list(shared: State<Shared>) -> Vec<Value> {
+    let mut items = match shared.store.load() {
+        Value::Array(items) => items,
+        _ => vec![],
+    };
+    items.retain(Value::is_object);
+    with_numbers(&mut items, &mut shared.saved.lock().unwrap());
+    items
+}
+
+/// A Windows notification. Clicking it brings the window forward.
+#[tauri::command(async)]
+fn notify(title: String, text: String, app: AppHandle) -> bool {
+    let id = app.config().identifier.clone();
+    let toast = Toast::new(&id).title(&title).text1(&text).on_activated(move |_| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+        Ok(())
+    });
+    toast.show().is_ok()
+}
+
+#[tauri::command(async)]
+fn open_release(app: AppHandle) -> Result<(), Failure> {
+    let page = "https://github.com/AkhBusiness/MMBasicStudio/releases/latest";
+    app.opener().open_url(page, None::<&str>).map_err(|_| Failure::new("Could not open the download page."))
+}
+
 /// What the page may keep in the settings file.
 const CHOICES: [&str; 5] = ["language", "format", "quality", "height", "sound"];
 
 #[tauri::command]
-fn settings(shared: State<Shared>) -> HashMap<&'static str, String> {
-    CHOICES.iter().filter_map(|key| Some((*key, shared.settings.get(key)?))).collect()
+fn settings(app: AppHandle, shared: State<Shared>) -> HashMap<&'static str, String> {
+    let mut all: HashMap<_, _> = CHOICES.iter().filter_map(|key| Some((*key, shared.settings.get(key)?))).collect();
+    all.insert("version", app.package_info().version.to_string());
+    all
 }
 
 #[tauri::command]
@@ -186,11 +246,17 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let tools = app.path().resource_dir()?.join("vendor");
-            app.manage(Shared { converter: Converter::new(tools), settings: Settings::new("MMBasicStudio"), saved: Mutex::default() });
+            app.manage(Shared {
+                converter: Converter::new(tools),
+                settings: Settings::new("MMBasicStudio"),
+                store: Store::new("MMBasicStudio", "list"),
+                saved: Mutex::default(),
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            choose_files, choose_sound, choose_subtitles, convert, cut, edit, sound, subtitle, lines, merge, details, still, cancel, folder, choose_folder, open_folder, show_file, settings, set_setting
+            choose_files, choose_sound, choose_subtitles, convert, cut, edit, sound, subtitle, lines, merge, details, still, cancel, folder, choose_folder, open_folder, show_file, settings, set_setting,
+            save_list, load_list, notify, open_release
         ])
         .on_window_event(|window, event| {
             // Do not leave a conversion running after the window is gone.
@@ -200,4 +266,20 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("MMBasicStudio could not start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_made_are_found_again() {
+        let mut items = vec![json!({ "path": "a", "saved": 1 }), json!({ "path": "b" }), json!({ "path": "c", "saved": 9 })];
+        with_paths(&mut items, &["x".into(), "y ي".into()]);
+        let mut saved = vec!["other".into()];
+        with_numbers(&mut items, &mut saved);
+        assert_eq!(items[0]["saved"], 1);
+        assert_eq!((&items[1]["saved"], &items[2]["saved"]), (&Value::Null, &Value::Null));
+        assert_eq!(saved, [PathBuf::from("other"), "y ي".into()]);
+    }
 }

@@ -48,7 +48,7 @@ function showChoices() {
   // A limit makes a GIF smaller in size only. Its quality can still be chosen.
   $('quality').disabled = limited && isVideo() && !isGif()
   $('hint').textContent = [
-    $('format').value === 'hevc' && t('About half the size of a normal MP4. It takes longer to make, and some older devices cannot play it.'),
+    $('format').value === 'hevc' && t('About half the size of a normal MP4. It can take longer to make, and some older devices cannot play it.'),
     isGif() && t('A GIF has no sound, and its file gets large. Use it for short videos, with a small picture size.'),
     limited && isVideo() && t(isGif() ? 'The picture is made smaller to fit this size.' : 'The quality is chosen to fit this size. The picture is made smaller if needed.')
   ].filter(Boolean).join(' ')
@@ -71,14 +71,15 @@ const dot = () => (language === 'ar' ? ' \u200f· ' : ' · ')
 
 // ---- The list ----
 
-// States: ready, waiting, active, done, failed, cancelled
+// States: ready, waiting, active, done, failed, cancelled, and stopped: not finished when the app was closed
 const BUTTONS = {
   ready: [['Cut', (file) => openCut(file.path)], ['Edit', (file) => openEdit(file.path)], ['Sound', (file) => openSound(file.path)], ['Subtitles', (file) => openSubs(file.path)], ['Remove', remove]],
   waiting: [['Remove', remove]],
   active: [['Cancel', cancel]],
   done: [['Show in folder', show], ['Remove', remove]],
   failed: [['Try again', retry], ['Remove', remove]],
-  cancelled: [['Try again', retry], ['Remove', remove]]
+  cancelled: [['Try again', retry], ['Remove', remove]],
+  stopped: [['Start', retry], ['Remove', remove]]
 }
 
 function add(paths) {
@@ -118,10 +119,10 @@ const addSound = (path, mix, now) => addJob(path, { mix, wanted: now })
 const addSubtitles = (path, words, way, now) => addJob(path, { words, way, wanted: now })
 
 // "first.mp4 + 2" for a merge of three files. `now` is what was chosen for the new file.
-function addMerge(paths, now) {
-  const file = addJob(paths[0], { merge: paths, wanted: now })
-  file.label.textContent += ` + ${paths.length - 1}`
-  file.label.title = paths.join('\n')
+const addMerge = (paths, now) => nameMerge(addJob(paths[0], { merge: paths, wanted: now }))
+function nameMerge(file) {
+  file.label.textContent += ` + ${file.merge.length - 1}`
+  file.label.title = file.merge.join('\n')
 }
 
 function describe(file) {
@@ -148,6 +149,7 @@ function describeState(file) {
     case 'done': return `${file.part || !format ? t('Saved') : t('Saved as {format}', { format })}${dot()}${t('{size} MB', { size: megabytes(file.bytes) })}`
     case 'failed': return t(file.error)
     case 'cancelled': return t('Cancelled')
+    case 'stopped': return [t('Not finished'), format].filter(Boolean).join(dot())
   }
 }
 
@@ -180,6 +182,7 @@ function showList() {
   $('mergeBtn').hidden = files.filter((f) => f.state === 'ready').length < 2
   $('stopBtn').hidden = files.filter(isGoing).length < 2
   $('clearBtn').hidden = !files.some(isOver)
+  saveList()
 }
 
 function remove(file) {
@@ -208,11 +211,46 @@ async function show(file) {
   say(r.error ?? '')
 }
 
+// ---- Keeping the list for the next time ----
+
+let loaded = false
+let saving = false
+let changed = false
+
+async function saveList() {
+  changed = true
+  if (!loaded || saving) return
+  saving = true
+  // At once, in case the window is closed next. What changes meanwhile is saved together, a little later.
+  while (changed) {
+    // Everything that is done in one go is on the list by then.
+    await null
+    changed = false
+    const r = await window.api.saveList(files.map(({ path, part, merge, fix, mix, words, way, wanted, state, error, bytes, saved }) =>
+      ({ path, part, merge, fix, mix, words, way, wanted, state, error, bytes, saved })))
+    if (r.error) say(r.error)
+    await new Promise((done) => setTimeout(done, 300))
+  }
+  saving = false
+}
+
+// What was not finished does not go on by itself.
+async function loadList() {
+  for (const { state, ...known } of (await window.api.loadList()).value ?? []) {
+    if (typeof known.path !== 'string' || !BUTTONS[state] || (state === 'done' && known.saved === null)) continue
+    const file = Object.assign(newFile(known.path), known)
+    if (file.merge) nameMerge(file)
+    setState(file, !isGoing({ state }) ? state : isJob(file) ? 'stopped' : 'ready')
+  }
+  loaded = true
+}
+
 // ---- Converting ----
 
 async function work() {
   if (running) return
   running = true
+  const saved = [], failed = []
   let file
   while ((file = files.find((f) => f.state === 'waiting'))) {
     setState(file, 'active')
@@ -223,14 +261,29 @@ async function work() {
     if (r.cancelled) setState(file, 'cancelled')
     else if (r.error) {
       file.error = r.error
+      failed.push(file)
       setState(file, 'failed')
     } else {
       file.saved = r.value.id
       file.bytes = r.value.bytes
+      saved.push(file)
       setState(file, 'done')
     }
   }
   running = false
+  tell(saved, failed)
+}
+
+// A notification, only when the user is looking at something else.
+function tell(saved, failed) {
+  if (document.hasFocus() || !(saved.length + failed.length)) return
+  if (saved.length + failed.length === 1) {
+    return window.api.notify(t(saved.length ? 'Finished' : 'Not successful'), (saved[0] ?? failed[0]).label.textContent)
+  }
+  window.api.notify(t('All files are finished'), [
+    saved.length && t('{count} saved', { count: saved.length }),
+    failed.length && t('{count} not successful', { count: failed.length })
+  ].filter(Boolean).join(dot()))
 }
 
 window.api.onProgress((p) => {
@@ -277,6 +330,41 @@ $('openBtn').addEventListener('click', async () => {
   if (r.error) say(r.error)
 })
 
+// ---- New versions ----
+
+let newer = null
+function showNews() {
+  $('news').hidden = !newer
+  $('newsText').textContent = newer ? t('MMBasicStudio {version} is available.', { version: newer }) : ''
+}
+function isNewer(a, b) {
+  const [x, y] = [a, b].map((v) => v.split('.').map(Number))
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]
+  return false
+}
+// Says nothing when it does not work: being offline is no reason to bother anyone.
+async function checkVersion(current) {
+  try {
+    const r = await fetch('https://api.github.com/repos/AkhBusiness/MMBasicStudio/releases/latest', { cache: 'no-store' })
+    const latest = r.ok && /^v?(\d+\.\d+\.\d+)$/.exec((await r.json()).tag_name)?.[1]
+    if (latest && isNewer(latest, current)) newer = latest
+  } catch { return }
+  showNews()
+}
+$('getBtn').addEventListener('click', async () => {
+  const r = await window.api.openRelease()
+  if (r.error) say(r.error)
+})
+$('laterBtn').addEventListener('click', () => { newer = null; showNews() })
+
+// Loading the page again would lose track of what is running, so the keys and the menu for it are off.
+addEventListener('keydown', (e) => {
+  if (e.key === 'F5' || (e.ctrlKey && e.code === 'KeyR')) e.preventDefault()
+})
+addEventListener('contextmenu', (e) => {
+  if (!e.target.closest('input[type=text]') && !String(getSelection())) e.preventDefault()
+})
+
 function setLanguage(code) {
   language = $('language').value = code
   translatePage()
@@ -287,6 +375,7 @@ function setLanguage(code) {
   showSound()
   showSubs()
   showMerge()
+  showNews()
   files.forEach(showFile)
 }
 async function keep(key, value) {
@@ -301,11 +390,13 @@ for (const key of CHOICES) $(key).addEventListener('change', () => { showChoices
 $('fit').addEventListener('input', showChoices)
 
 async function start() {
-  const { language: known, ...rest } = (await window.api.settings()).value ?? {}
+  const { language: known, version, ...rest } = (await window.api.settings()).value ?? {}
   for (const key of CHOICES) if ([...$(key).options].some((o) => o.value === rest[key])) $(key).value = rest[key]
   // The first time, follow Windows.
   setLanguage(known ?? (navigator.language.startsWith('ar') ? 'ar' : 'en'))
   showFolder(await window.api.folder())
+  await loadList()
+  if (version) checkVersion(version)
 }
 // The other screens have to be there first.
 addEventListener('DOMContentLoaded', start)

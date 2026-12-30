@@ -13,6 +13,14 @@
     <select id="language" aria-label="Language / اللغة"><option value="ar">العربية</option><option value="en">English</option></select>
   </header>
 
+  <div id="news" class="row between" role="status" hidden>
+    <span id="newsText"></span>
+    <div class="row">
+      <button id="getBtn" type="button" class="primary" data-t>Get it</button>
+      <button id="laterBtn" type="button" data-t>Later</button>
+    </div>
+  </div>
+
   <div id="drop">
     <p data-t>Drop video or audio files here</p>
     <button id="addBtn" type="button" data-t>Add files</button>
