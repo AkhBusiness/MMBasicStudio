@@ -15,8 +15,8 @@ A simple app to convert, cut and merge video and audio. Fixes in between raise t
 | 0.8.0 | More formats: AVI, MOV, WMV, GIF, OGG, OPUS, WMA and AAC, and smaller H.265 video | Done |
 | 0.9.0 | Speed and comfort: use the graphics card, keep the list after closing, notice when finished, notice about new versions | Done |
 | 0.10.0 | Choose files: a box on each file, select all, convert, merge or remove only the selected ones, a format for each file | Done |
-| 0.11.0 | Movie screen: parts from several videos in one row; split, reorder, insert or cover, undo and redo, watch the result, save once | Next |
-| 0.12.0 | On top: a small video or a logo in a corner, text and titles | Planned |
+| 0.11.0 | Movie screen: parts from several videos in one row; split, reorder, insert or cover, undo and redo, watch the result, save once | Done |
+| 0.12.0 | On top: a small video or a logo in a corner, text and titles | Next |
 | 0.13.0 | Sound in the movie: choose when it starts and ends, fade in and out, several sounds | Planned |
 | 0.14.0 | Look: brightness, contrast, color, fades between parts, reverse, freeze, less shaking and noise | Planned |
 | 0.15.0 | Small tools: save a picture from a video, cut several parts at once, split into equal parts | Planned |

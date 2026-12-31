@@ -1,5 +1,6 @@
-// The cut screen: watch a file, mark a start and an end, save that part.
-let cut = null // { path, duration, video, start, end }
+// The cut screen: watch a file, mark a start and an end, save that part. The movie screen uses it too, to
+// choose a part: `use` then says what to do with it, and `at` where in the movie it goes.
+let cut = null // { path, duration, video, start, end, use: { start, end, save, at, done } or undefined }
 const cutView = makeViewer({ player: $('player'), still: $('still'), seek: $('seek'), play: $('playBtn'), now: $('now') }, () => showCut())
 
 // "1:02:03.5", "2:03" or "123" in seconds, or NaN.
@@ -15,24 +16,33 @@ function sayCut(text) {
 
 async function openCut(path) {
   const file = await lookAt(path)
-  if (!file) return
-  cut = { ...file, start: 0, end: file.duration }
+  if (file) showCutScreen(file)
+}
+
+function showCutScreen(file, use) {
+  const { path } = file
+  cut = { ...file, start: use?.start ?? 0, end: use?.end ?? file.duration, use }
+  $('placeRow').hidden = use?.at === undefined
+  document.querySelector('[name="place"][value="push"]').checked = true
+  $('saveBtn').textContent = t(($('saveBtn').dataset.t = use?.save ?? 'Save the part'))
   $('cutName').textContent = $('cutName').title = path.split(/[\\/]/).pop()
-  $('home').hidden = true
+  $('home').hidden = $('movie').hidden = true
   $('cut').hidden = false
   cutView.open(file)
   sayCut('')
   $('from').value = exactClock(cut.start)
   $('to').value = exactClock(cut.end)
+  if (cut.start) cutView.goTo(cut.start)
   showCut()
   $('playBtn').focus()
 }
 
 function closeCut() {
+  const screen = cut.use ? 'movie' : 'home'
   cut = null
   cutView.close()
   $('cut').hidden = true
-  $('home').hidden = false
+  $(screen).hidden = false
 }
 
 function showCut() {
@@ -88,7 +98,8 @@ for (const [id, which] of [['from', 'start'], ['to', 'end']]) {
 $('backBtn').addEventListener('click', closeCut)
 $('saveBtn').addEventListener('click', () => {
   if (cut.end <= cut.start) return sayCut('The end must be after the start.')
-  const { path, start, end } = cut
+  const { path, start, end, use } = cut
   closeCut()
-  addPart(path, { start, end })
+  if (use) use.done({ start, end }, document.querySelector('[name="place"]:checked').value === 'cover')
+  else addPart(path, { start, end })
 })

@@ -17,6 +17,7 @@ window.api = {
   subtitle: (file, words, way, wanted) => call('subtitle', { file, words, way, wanted }),
   lines: (file, words) => call('lines', { file, words }),
   merge: (files, wanted) => call('merge', { files, wanted }),
+  movie: (parts, wanted) => call('movie', { parts, wanted }),
   details: (file) => call('details', { file }),
   still: (file, at) => call('still', { file, at }),
   playable: (file) => window.__TAURI__.core.convertFileSrc(file),

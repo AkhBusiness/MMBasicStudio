@@ -43,20 +43,35 @@ header h1 { margin: 0; }
   #items .item .actions { grid-column: 2 / -1; grid-row: auto; justify-content: flex-start; margin-top: 6px; }
 }
 
-#cut, #edit, #sound-screen, #subs-screen { display: flex; flex-direction: column; gap: 14px; }
-#cut .name, #edit .name, #sound-screen .name, #subs-screen .name { flex: 1; margin: 0; }
+#cut, #edit, #sound-screen, #subs-screen, #movie { display: flex; flex-direction: column; gap: 14px; }
+#movie .name, #cut .name, #edit .name, #sound-screen .name, #subs-screen .name { flex: 1; margin: 0; }
 /* The picture takes the room that is left, so that everything fits in the window. */
-#screen, #editScreen, #soundScreen, #subsScreen { flex: 1 1 0; min-height: 160px; display: flex; justify-content: center; background: #000; border-radius: 8px; overflow: hidden; }
-#screen video, #screen img, #soundScreen video, #soundScreen img, #subsScreen video, #subsScreen img { width: 100%; height: 100%; object-fit: contain; }
-#cutNote, #now, #length, #editNote, #editNow, #editFacts, #editFormat, #tools p, #soundNote, #soundNow, #soundFormat, #evenNote, #musicNote, #noOwn, #subsNote, #subsNow, #subsFormat, #noWords, .volume span:last-child { font-size: 13px; font-variant-numeric: tabular-nums; }
-.line { position: relative; height: 24px; }
+#screen, #editScreen, #soundScreen, #subsScreen, #movieScreen { flex: 1 1 0; min-height: 160px; display: flex; justify-content: center; background: #000; border-radius: 8px; overflow: hidden; }
+#movieScreen video, #movieScreen img, #screen video, #screen img, #soundScreen video, #soundScreen img, #subsScreen video, #subsScreen img { width: 100%; height: 100%; object-fit: contain; }
+#movieNote, #movieNow, #movieLength, #movieFormat, #cutNote, #now, #length, #editNote, #editNow, #editFacts, #editFormat, #tools p, #soundNote, #soundNow, #soundFormat, #evenNote, #musicNote, #noOwn, #subsNote, #subsNow, #subsFormat, #noWords, .volume span:last-child { font-size: 13px; font-variant-numeric: tabular-nums; }
+.line { position: relative; flex: none; height: 24px; }
 /* The middle of the slider's button travels from 8px to the width minus 8px. */
 .track { position: absolute; inset: 9px 8px; border-radius: 3px; background: var(--line); }
 #marked { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--accent); }
 .seek { position: absolute; inset: 0; width: 100%; height: 24px; margin: 0; padding: 0; border: 0; background: none; appearance: none; cursor: pointer; }
 .seek::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border: 2px solid var(--panel); border-radius: 50%; background: var(--text); }
 #marks { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-#cut .error, #edit .error, #sound-screen .error, #subs-screen .error { color: var(--error); }
+#movie .error, #cut .error, #edit .error, #sound-screen .error, #subs-screen .error { color: var(--error); }
+
+#movie { gap: 10px; }
+#movie button { height: 32px; padding: 0 10px; font-size: 13px; }
+#partTools { flex-wrap: wrap; font-size: 13px; }
+#movie #movieSaveBtn { height: 40px; min-width: 120px; font-size: 15px; }
+#strip { display: flex; gap: 4px; padding: 3px; overflow-x: auto; flex: none; }
+#movie .part { position: relative; flex: 1 0 84px; height: 72px; padding: 0; overflow: hidden; background: #000; color: #fff; text-align: left; }
+#movie .part[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.part img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.part span { position: absolute; left: 0; right: 0; padding: 1px 6px; overflow: hidden; text-overflow: ellipsis; font-size: 12px; background: rgb(0 0 0 / .65); }
+.part .partName { top: 0; }
+.part .partTime { bottom: 0; right: auto; font-variant-numeric: tabular-nums; }
+.part i { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); }
+#placeRow { display: flex; flex-direction: column; gap: 6px; }
+#placeRow input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 
 #merge { counter-reset: place; }
 #merge h2 { margin: 0; }

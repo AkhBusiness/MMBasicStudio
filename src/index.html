@@ -92,6 +92,7 @@
     <div class="row between">
       <h2 data-t>Files</h2>
       <div class="actions">
+        <button id="movieBtn" data-t>Make a movie</button>
         <button id="mergeBtn" data-t>Merge</button>
         <button id="stopBtn" data-t>Stop all</button>
         <button id="clearBtn" data-t>Clear finished</button>
@@ -266,6 +267,49 @@
   <p id="mergeMessage" class="error" role="status" hidden></p>
 </main>
 
+<main id="movie" hidden>
+  <div class="row">
+    <button id="movieBackBtn" type="button" data-t>Back</button>
+    <h2 class="name" data-t>Movie</h2>
+    <button id="undoBtn" type="button" data-t>Undo</button>
+    <button id="redoBtn" type="button" data-t>Redo</button>
+  </div>
+  <div id="movieScreen">
+    <video id="movieA" preload="auto"></video>
+    <video id="movieB" preload="auto" hidden></video>
+    <img id="movieStill" alt="" hidden>
+  </div>
+  <p id="movieNote" class="muted" hidden></p>
+  <div class="line" dir="ltr">
+    <div class="track"></div>
+    <input id="movieSeek" class="seek" type="range" min="0" step="0.05" data-t-aria="Position">
+  </div>
+  <div class="row between">
+    <div class="row">
+      <button id="moviePlayBtn" type="button" data-t>Play</button>
+      <button id="splitBtn" type="button" data-t>Split here</button>
+      <button id="addPartBtn" type="button" data-t>Add a video here</button>
+    </div>
+    <span id="movieNow" class="muted" dir="ltr"></span>
+  </div>
+  <div id="strip" dir="ltr" role="group" data-t-aria="Parts of the movie"></div>
+  <div id="partTools" class="row">
+    <span class="muted" data-t>This part:</span>
+    <button id="changePartBtn" type="button" data-t>Start and end</button>
+    <button id="earlierBtn" type="button" data-t>Move earlier</button>
+    <button id="laterPartBtn" type="button" data-t>Move later</button>
+    <button id="dropPartBtn" type="button" data-t>Leave out</button>
+  </div>
+  <div class="row">
+    <button id="movieSaveBtn" type="button" class="primary" data-t>Save the movie</button>
+    <div>
+      <p id="movieLength" class="muted"></p>
+      <p id="movieFormat" class="muted"></p>
+    </div>
+  </div>
+  <p id="movieMessage" class="error" role="status" hidden></p>
+</main>
+
 <main id="cut" hidden>
   <div class="row">
     <button id="backBtn" type="button" data-t>Back</button>
@@ -298,6 +342,10 @@
       <div class="row"><input id="to" type="text" dir="ltr" autocomplete="off"><button id="toBtn" type="button" data-t>End here</button></div>
     </div>
   </div>
+  <div id="placeRow" hidden>
+    <label class="pick"><input type="radio" name="place" value="push" checked> <span data-t>Put it in here. What comes after it moves later.</span></label>
+    <label class="pick"><input type="radio" name="place" value="cover"> <span data-t>Cover what is there. What comes after it stays in its place.</span></label>
+  </div>
   <div class="row">
     <button id="saveBtn" type="button" class="primary" data-t>Save the part</button>
     <span id="length" class="muted"></span>
@@ -318,5 +366,6 @@
 <script src="sound.js"></script>
 <script src="subtitles.js"></script>
 <script src="merge.js"></script>
+<script src="movie.js"></script>
 </body>
 </html>
