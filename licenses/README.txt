@@ -8,3 +8,7 @@ FFmpeg (ffmpeg.exe, ffprobe.exe and the DLL files beside them)
 Tauri
   https://github.com/tauri-apps/tauri
   License: MIT or Apache 2.0.
+
+Tabler Icons, for the icons on the buttons
+  https://github.com/tabler/tabler-icons
+  License: MIT, see tabler-icons.txt.

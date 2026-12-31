@@ -42,7 +42,7 @@ function makeViewer({ player, still, seek, play: playBtn, now }, onChange, onTim
     },
     show() {
       playBtn.disabled = !view.plays
-      playBtn.textContent = t(player.paused ? 'Play' : 'Pause')
+      showPlaying(playBtn, !player.paused)
       seek.value = view.at
       seek.ariaValueText = exactClock(view.at)
       now.textContent = `${exactClock(view.at)} / ${exactClock(view.file.duration)}`

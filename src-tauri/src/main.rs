@@ -242,7 +242,7 @@ fn open_release(app: AppHandle) -> Result<(), Failure> {
 }
 
 /// What the page may keep in the settings file.
-const CHOICES: [&str; 5] = ["language", "format", "quality", "height", "sound"];
+const CHOICES: [&str; 6] = ["language", "format", "quality", "height", "sound", "hidden"];
 
 #[tauri::command]
 fn settings(app: AppHandle, shared: State<Shared>) -> HashMap<&'static str, String> {

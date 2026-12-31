@@ -22,7 +22,6 @@ async function openEdit(path, own) {
   }
   // When only the sound is saved, there is no picture to change.
   edit = { ...file, video: file.video && isVideo(now.format), ...UNCHANGED, wanted: now }
-  $('editName').textContent = $('editName').title = path.split(/[\\/]/).pop()
   $('speed').value = '1'
   $('home').hidden = true
   $('edit').hidden = false
@@ -47,7 +46,7 @@ const isUnchanged = () => !edit.turns && !edit.mirror && !edit.flip && !isCroppe
 
 function showEdit() {
   if (!edit) return
-  $('editScreen').hidden = $('tools').hidden = !edit.video
+  $('editScreen').hidden = $('tools').hidden = $('cropHint').hidden = !edit.video
   $('editNote').hidden = editView.plays
   $('editNote').textContent = t(edit.video
     ? 'This video cannot be played here, so you see still pictures. Move the slider to look through it.'

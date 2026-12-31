@@ -6,29 +6,32 @@
 <link rel="stylesheet" href="common/theme.css">
 <link rel="stylesheet" href="app.css">
 </head>
-<body>
+<!-- Everything begins at the left, in Arabic too. Only words are written from the right. -->
+<body dir="ltr">
+<div id="menus">
+  <img src="common/icon.svg" alt="" width="22" height="22">
+  <button id="viewBtn" type="button" class="word" popovertarget="viewMenu" data-t>View</button>
+  <button id="languageBtn" type="button" data-icon="language" data-name="العربية"></button>
+  <h1 id="title" dir="auto">MMBasicStudio</h1>
+</div>
+<div id="viewMenu" popover></div>
+
 <main id="home">
-  <header class="row between">
-    <h1 class="row"><img src="common/icon.svg" alt="" width="32" height="32">MMBasicStudio</h1>
-    <select id="language" aria-label="Language / اللغة"><option value="ar">العربية</option><option value="en">English</option></select>
-  </header>
-
-  <div id="news" class="row between" role="status" hidden>
-    <span id="newsText"></span>
-    <div class="row">
-      <button id="getBtn" type="button" class="primary" data-t>Get it</button>
-      <button id="laterBtn" type="button" data-t>Later</button>
-    </div>
+  <div class="top">
+    <button id="addBtn" type="button" data-icon="plus" data-name="Add files"></button>
+    <hr>
+    <label id="pickRow" data-name="Select all"><input id="pickAll" type="checkbox"></label>
+    <button id="dropBtn" type="button" data-icon="trash" data-name="Remove selected"></button>
+    <button id="clearBtn" type="button" data-icon="eraser" data-name="Clear finished"></button>
+    <hr>
+    <button id="movieBtn" type="button" data-icon="movie" data-name="Make a movie"></button>
+    <button id="mergeBtn" type="button" data-icon="arrows-join" data-name="Merge"></button>
+    <hr>
+    <button id="convertBtn" class="primary">Convert</button>
+    <button id="stopBtn" type="button" data-icon="circle-x" data-name="Stop all"></button>
   </div>
-
-  <div id="drop">
-    <p data-t>Drop video or audio files here</p>
-    <button id="addBtn" type="button" data-t>Add files</button>
-  </div>
-
-  <label for="format" data-t>Convert to</label>
-  <div class="row">
-    <select id="format">
+  <div id="choices">
+    <div id="formatRow"><label for="format" data-t>Convert to</label><select id="format">
       <optgroup data-t-label="Video">
         <option value="mp4">MP4</option>
         <option value="hevc" data-t>MP4 H.265 (smaller)</option>
@@ -49,20 +52,13 @@
         <option value="wav">WAV</option>
         <option value="flac">FLAC</option>
       </optgroup>
-    </select>
-  </div>
-  <div id="choices">
-    <div id="qualityRow">
-      <label for="quality" data-t>Quality</label>
-      <div class="row"><select id="quality">
+    </select></div>
+    <div id="qualityRow"><label for="quality" data-t>Quality</label><select id="quality">
         <option value="high" data-t>High</option>
         <option value="normal" data-t selected>Normal</option>
         <option value="small" data-t>Small file</option>
       </select></div>
-    </div>
-    <div id="heightRow">
-      <label for="height" data-t>Picture size</label>
-      <div class="row"><select id="height">
+    <div id="heightRow"><label for="height" data-t>Picture size</label><select id="height">
         <option value="" data-t>Same as the original</option>
         <option value="2160">4K (2160p)</option>
         <option value="1080">Full HD (1080p)</option>
@@ -70,78 +66,44 @@
         <option value="480">480p</option>
         <option value="360">360p</option>
       </select></div>
-    </div>
-    <div id="soundRow">
-      <label for="sound" data-t>Sound quality</label>
-      <div class="row"><select id="sound">
+    <div id="soundRow"><label for="sound" data-t>Sound quality</label><select id="sound">
         <option value="high" data-t>High</option>
         <option value="normal" data-t selected>Normal</option>
         <option value="small" data-t>Small file</option>
       </select></div>
-    </div>
-    <div id="fitRow">
-      <label for="fit" data-t>Fit in (MB)</label>
-      <div class="row"><input id="fit" type="text" inputmode="decimal" maxlength="8" autocomplete="off" data-t-placeholder="No limit"></div>
-    </div>
+    <div id="fitRow"><label for="fit" data-t>Fit in (MB)</label><input id="fit" type="text" inputmode="decimal" maxlength="8" autocomplete="off" data-t-placeholder="No limit"></div>
+    <p id="hint" class="muted say"></p>
   </div>
-  <p id="hint" class="muted"></p>
-  <button id="convertBtn" class="primary">Convert</button>
-  <p id="message" role="status" hidden></p>
-
-  <section id="files" hidden>
-    <div class="row between">
-      <h2 data-t>Files</h2>
-      <div class="actions">
-        <button id="movieBtn" data-t>Make a movie</button>
-        <button id="mergeBtn" data-t>Merge</button>
-        <button id="stopBtn" data-t>Stop all</button>
-        <button id="clearBtn" data-t>Clear finished</button>
-      </div>
+  <div id="list">
+    <div id="news" role="status" hidden>
+      <button id="getBtn" type="button" class="primary" data-t>Get it</button>
+      <button id="laterBtn" type="button" data-t>Later</button>
+      <span id="newsText"></span>
     </div>
-    <div id="pickRow" class="row between">
-      <label class="pick"><input id="pickAll" type="checkbox"> <span data-t>Select all</span></label>
-      <button id="dropBtn" data-t>Remove selected</button>
-    </div>
-    <ul id="items"></ul>
-  </section>
+    <p id="message" class="say" role="status" hidden></p>
+    <button id="drop" type="button" data-icon="video-plus"><span data-t>Drop video or audio files here</span></button>
+    <section id="files" hidden><ul id="items"></ul></section>
+  </div>
 </main>
 
-<main id="edit" hidden>
-  <div class="row">
-    <button id="editBackBtn" type="button" data-t>Back</button>
-    <h2 id="editName" class="name" dir="auto"></h2>
+<main id="edit" class="screen" hidden>
+  <div class="top">
+    <button id="editBackBtn" type="button" data-icon="arrow-left" data-name="Back"></button>
+    <hr>
+    <span id="tools">
+      <button id="leftBtn" type="button" data-icon="rotate-2" data-name="Rotate left"></button>
+      <button id="rightBtn" type="button" data-icon="rotate-clockwise-2" data-name="Rotate right"></button>
+      <button id="mirrorBtn" type="button" data-icon="flip-vertical" data-name="Flip sideways"></button>
+      <button id="flipBtn" type="button" data-icon="flip-horizontal" data-name="Flip upside down"></button>
+    </span>
+    <button id="resetBtn" type="button" data-icon="restore" data-name="Undo all changes"></button>
+    <hr>
+    <button id="editSaveBtn" type="button" class="primary" data-t>Save</button>
   </div>
-  <div id="editScreen" dir="ltr">
-    <div id="frame">
-      <video id="editPlayer" preload="auto"></video>
-      <img id="editStill" alt="" hidden>
-      <div id="crop" tabindex="0" role="group" data-t-aria="Crop">
-        <i data-sides="n"></i><i data-sides="s"></i><i data-sides="w"></i><i data-sides="e"></i>
-        <i data-sides="nw"></i><i data-sides="ne"></i><i data-sides="sw"></i><i data-sides="se"></i>
-      </div>
-    </div>
-  </div>
-  <p id="editNote" class="muted" hidden></p>
-  <div class="line" dir="ltr">
-    <div class="track"></div>
-    <input id="editSeek" class="seek" type="range" min="0" step="0.05" data-t-aria="Position">
-  </div>
-  <div class="row between">
-    <button id="editPlayBtn" type="button" data-t>Play</button>
-    <span id="editNow" class="muted" dir="ltr"></span>
-  </div>
-  <div id="tools">
-    <div class="row">
-      <button id="leftBtn" type="button" data-t>Rotate left</button>
-      <button id="rightBtn" type="button" data-t>Rotate right</button>
-      <button id="mirrorBtn" type="button" data-t>Flip sideways</button>
-      <button id="flipBtn" type="button" data-t>Flip upside down</button>
-    </div>
-    <p class="muted" data-t>To crop, drag the edges of the picture.</p>
-  </div>
-  <div class="row">
-    <label for="speed" data-t>Speed</label>
-    <select id="speed">
+  <div class="work">
+    <div class="side">
+      <label for="speed" data-t>Speed</label>
+      <select id="speed">
       <option value="0.25">0.25×</option>
       <option value="0.5">0.5×</option>
       <option value="0.75">0.75×</option>
@@ -151,40 +113,35 @@
       <option value="2">2×</option>
       <option value="4">4×</option>
     </select>
-    <button id="resetBtn" type="button" data-t>Undo all changes</button>
-  </div>
-  <div class="row">
-    <button id="editSaveBtn" type="button" class="primary" data-t>Save</button>
-    <div>
+      <p id="cropHint" class="muted" data-t>To crop, drag the edges of the picture.</p>
       <p id="editFacts" class="muted"></p>
       <p id="editFormat" class="muted"></p>
     </div>
+    <div class="stage">
+      <div id="editScreen" dir="ltr"><div id="frame"><video id="editPlayer" preload="auto"></video><img id="editStill" alt="" hidden><div id="crop" tabindex="0" role="group" data-t-aria="Crop">
+        <i data-sides="n"></i><i data-sides="s"></i><i data-sides="w"></i><i data-sides="e"></i>
+        <i data-sides="nw"></i><i data-sides="ne"></i><i data-sides="sw"></i><i data-sides="se"></i>
+      </div></div></div>
+      <p id="editNote" class="muted note" hidden></p>
+      <div class="playing">
+        <button id="editPlayBtn" type="button" data-icon="player-play" data-name="Play"></button>
+        <span id="editNow" class="time"></span>
+        <div class="line"><div class="track"></div><input id="editSeek" class="seek" type="range" min="0" step="0.05" data-t-aria="Position"></div>
+      </div>
+      <p id="editMessage" class="error say" role="status" hidden></p>
+    </div>
   </div>
-  <p id="editMessage" class="error" role="status" hidden></p>
 </main>
 
-<main id="sound-screen" hidden>
-  <div class="row">
-    <button id="soundBackBtn" type="button" data-t>Back</button>
-    <h2 id="soundName" class="name" dir="auto"></h2>
+<main id="sound-screen" class="screen" hidden>
+  <div class="top">
+    <button id="soundBackBtn" type="button" data-icon="arrow-left" data-name="Back"></button>
+    <hr>
+    <button id="soundSaveBtn" type="button" class="primary" data-t>Save</button>
   </div>
-  <!-- crossorigin lets the page change how loud these play. -->
-  <div id="soundScreen">
-    <video id="soundPlayer" preload="auto" crossorigin="anonymous"></video>
-    <img id="soundStill" alt="" hidden>
-  </div>
-  <audio id="musicPlayer" preload="auto" crossorigin="anonymous"></audio>
-  <p id="soundNote" class="muted" hidden></p>
-  <div class="line" dir="ltr">
-    <div class="track"></div>
-    <input id="soundSeek" class="seek" type="range" min="0" step="0.05" data-t-aria="Position">
-  </div>
-  <div class="row between">
-    <button id="soundPlayBtn" type="button" data-t>Play</button>
-    <span id="soundNow" class="muted" dir="ltr"></span>
-  </div>
-  <div class="sounds">
-    <h3 data-t>Its own sound</h3>
+  <div class="work">
+    <div class="side">
+      <h3 data-t>Its own sound</h3>
     <p id="noOwn" class="muted" data-t>This file has no sound.</p>
     <div id="own">
       <label id="keepRow" class="check"><input id="keepSound" type="checkbox"> <span data-t>Keep it</span></label>
@@ -192,208 +149,207 @@
       <label class="check"><input id="evenSound" type="checkbox"> <span data-t>Make loudness even</span></label>
       <p id="evenNote" class="muted" data-t>Quiet and loud parts become about equally loud. You hear this in the saved file.</p>
     </div>
-  </div>
-  <div class="sounds">
-    <h3 data-t>Music or another sound</h3>
-    <div class="row">
-      <button id="musicBtn" type="button" data-t>Choose a file</button>
-      <span id="musicName" class="name" dir="auto"></span>
-      <button id="dropMusicBtn" type="button" data-t>Remove</button>
+      <h3 data-t>Music or another sound</h3>
+      <div class="row" dir="ltr">
+        <button id="musicBtn" type="button" data-icon="file-music" data-name="Choose a file"></button>
+        <button id="dropMusicBtn" type="button" data-icon="x" data-name="Remove"></button>
+        <span id="musicName" class="name" dir="auto"></span>
+      </div>
+      <div id="musicRow">
+        <label class="volume"><span data-t>Volume</span> <input id="musicVolume" type="range" min="0" max="200" step="5"> <span id="musicPercent" dir="ltr"></span></label>
+        <label id="repeatRow" class="check"><input id="repeatMusic" type="checkbox"> <span data-t>Repeat it until the end</span></label>
+        <p id="musicNote" class="muted" data-t>This file cannot be played here, but it can be saved.</p>
+      </div>
+      <p id="soundFormat" class="muted"></p>
     </div>
-    <div id="musicRow">
-      <label class="volume"><span data-t>Volume</span> <input id="musicVolume" type="range" min="0" max="200" step="5"> <span id="musicPercent" dir="ltr"></span></label>
-      <label id="repeatRow" class="check"><input id="repeatMusic" type="checkbox"> <span data-t>Repeat it until the end</span></label>
-      <p id="musicNote" class="muted" data-t>This file cannot be played here, but it can be saved.</p>
+    <!-- crossorigin lets the page change how loud these play. -->
+    <div class="stage">
+      <div id="soundScreen" dir="ltr"><video id="soundPlayer" preload="auto" crossorigin="anonymous"></video><img id="soundStill" alt="" hidden></div>
+      <p id="soundNote" class="muted note" hidden></p>
+      <div class="playing">
+        <button id="soundPlayBtn" type="button" data-icon="player-play" data-name="Play"></button>
+        <span id="soundNow" class="time"></span>
+        <div class="line"><div class="track"></div><input id="soundSeek" class="seek" type="range" min="0" step="0.05" data-t-aria="Position"></div>
+      </div>
+      <p id="soundMessage" class="error say" role="status" hidden></p>
     </div>
+    <audio id="musicPlayer" preload="auto" crossorigin="anonymous"></audio>
   </div>
-  <div class="row">
-    <button id="soundSaveBtn" type="button" class="primary" data-t>Save</button>
-    <p id="soundFormat" class="muted"></p>
-  </div>
-  <p id="soundMessage" class="error" role="status" hidden></p>
 </main>
 
-<main id="subs-screen" hidden>
-  <div class="row">
-    <button id="subsBackBtn" type="button" data-t>Back</button>
-    <h2 id="subsName" class="name" dir="auto"></h2>
+<main id="subs-screen" class="screen" hidden>
+  <div class="top">
+    <button id="subsBackBtn" type="button" data-icon="arrow-left" data-name="Back"></button>
+    <hr>
+    <button id="subsSaveBtn" type="button" class="primary" data-t>Save</button>
   </div>
-  <div id="subsScreen">
-    <video id="subsPlayer" preload="auto"></video>
-    <img id="subsStill" alt="" hidden>
-    <p id="said" dir="auto"></p>
-  </div>
-  <p id="subsNote" class="muted" hidden></p>
-  <div class="line" dir="ltr">
-    <div class="track"></div>
-    <input id="subsSeek" class="seek" type="range" min="0" step="0.05" data-t-aria="Position">
-  </div>
-  <div class="row between">
-    <button id="subsPlayBtn" type="button" data-t>Play</button>
-    <span id="subsNow" class="muted" dir="ltr"></span>
-  </div>
-  <div class="sounds">
-    <h3 data-t>Subtitles</h3>
-    <div class="row">
-      <select id="words" data-t-aria="Subtitles"></select>
+  <div class="work">
+    <div class="side">
+      <h3 data-t>Subtitles</h3>
+      <div class="row" dir="ltr">
+        <button id="wordsBtn" type="button" data-icon="folder-open" data-name="Choose a file"></button>
+        <select id="words" data-t-aria="Subtitles"></select>
+      </div>
       <p id="noWords" class="muted"></p>
-      <button id="wordsBtn" type="button" data-t>Choose a file</button>
-    </div>
-    <div id="ways" role="radiogroup" data-t-aria="Subtitles">
+      <div id="ways" role="radiogroup" data-t-aria="Subtitles">
       <label id="saveWay"><input type="radio" name="way" value="save"> <span data-t>Save them as a subtitle file</span></label>
       <label id="addWay"><input type="radio" name="way" value="add"> <span data-t>Add them to the video. The player can show or hide them.</span></label>
       <label><input type="radio" name="way" value="burn"> <span data-t>Burn them into the picture. They always show, on every player.</span></label>
     </div>
+      <p id="subsFormat" class="muted"></p>
+    </div>
+    <div class="stage">
+      <div id="subsScreen" dir="ltr"><video id="subsPlayer" preload="auto"></video><img id="subsStill" alt="" hidden><p id="said" dir="auto"></p></div>
+      <p id="subsNote" class="muted note" hidden></p>
+      <div class="playing">
+        <button id="subsPlayBtn" type="button" data-icon="player-play" data-name="Play"></button>
+        <span id="subsNow" class="time"></span>
+        <div class="line"><div class="track"></div><input id="subsSeek" class="seek" type="range" min="0" step="0.05" data-t-aria="Position"></div>
+      </div>
+      <p id="subsMessage" class="error say" role="status" hidden></p>
+    </div>
   </div>
-  <div class="row">
-    <button id="subsSaveBtn" type="button" class="primary" data-t>Save</button>
-    <p id="subsFormat" class="muted"></p>
-  </div>
-  <p id="subsMessage" class="error" role="status" hidden></p>
 </main>
 
-<main id="merge" hidden>
-  <div class="row">
-    <button id="mergeBackBtn" type="button" data-t>Back</button>
-    <h2 data-t>Merge into one file</h2>
-  </div>
-  <p class="muted" data-t>The files play one after another, in this order.</p>
-  <ol id="order"></ol>
-  <p id="mergeNote" class="muted"></p>
-  <div class="row">
+<main id="merge" class="screen" hidden>
+  <div class="top">
+    <button id="mergeBackBtn" type="button" data-icon="arrow-left" data-name="Back"></button>
+    <hr>
     <button id="mergeSaveBtn" type="button" class="primary" data-t>Merge</button>
-    <span id="total" class="muted"></span>
+    <span id="total" class="time"></span>
   </div>
-  <p id="mergeMessage" class="error" role="status" hidden></p>
+  <div id="mergeList">
+    <p class="muted say" data-t>The files play one after another, in this order.</p>
+    <p id="mergeMessage" class="error say" role="status" hidden></p>
+    <ol id="order"></ol>
+    <p id="mergeNote" class="muted say"></p>
+  </div>
 </main>
 
-<main id="movie" hidden>
-  <div class="row">
-    <button id="movieBackBtn" type="button" data-t>Back</button>
-    <h2 class="name" data-t>Movie</h2>
-    <button id="undoBtn" type="button" data-t>Undo</button>
-    <button id="redoBtn" type="button" data-t>Redo</button>
+<main id="movie" class="screen" hidden>
+  <div class="top">
+    <button id="movieBackBtn" type="button" data-icon="arrow-left" data-name="Back"></button>
+    <hr>
+    <button id="undoBtn" type="button" data-icon="arrow-back-up" data-name="Undo"></button>
+    <button id="redoBtn" type="button" data-icon="arrow-forward-up" data-name="Redo"></button>
+    <hr>
+    <button id="splitBtn" type="button" data-icon="scissors" data-name="Split here"></button>
+    <button id="dropPartBtn" type="button" data-icon="trash" data-name="Leave out"></button>
+    <hr>
+    <button id="addTextBtn" type="button" data-icon="typography" data-name="Text"></button>
+    <button id="addPictureBtn" type="button" data-icon="photo-plus" data-name="Logo or picture"></button>
+    <button id="addSmallBtn" type="button" data-icon="picture-in-picture" data-name="Small video"></button>
+    <button id="addTitleBtn" type="button" data-icon="square-letter-t" data-name="Add a title screen"></button>
+    <hr>
+    <button id="zoomOutBtn" type="button" data-icon="zoom-out" data-name="Zoom out"></button>
+    <button id="zoomInBtn" type="button" data-icon="zoom-in" data-name="Zoom in"></button>
+    <hr>
+    <button id="movieSaveBtn" type="button" class="primary" data-name="Save the movie" data-t>Save</button>
   </div>
-  <div id="movieScreen">
-    <div id="movieFrame">
-      <video id="movieA" preload="auto"></video>
-      <video id="movieB" preload="auto" hidden></video>
-      <img id="movieStill" alt="" hidden>
+  <div class="work">
+    <div id="movieSide" class="side">
+      <section id="videosPanel">
+        <h3 data-t>Videos</h3>
+        <div id="media" dir="ltr"></div>
+      </section>
+      <section id="settingsPanel">
+        <div id="partPanel">
+          <div class="which" dir="ltr"><span id="partFace"></span><span id="partName" class="name" dir="auto"></span></div>
+          <p id="partTimes" class="time" dir="ltr"></p>
+          <label id="blackLabel" hidden><span data-t>Seconds</span> <input id="blackLasts" type="text" dir="ltr" inputmode="decimal" autocomplete="off"></label>
+          <div class="row" dir="ltr">
+            <button id="changePartBtn" type="button" data-icon="clock-play" data-name="Choose the start and the end"></button>
+            <button id="earlierBtn" type="button" data-icon="arrow-move-left" data-name="Move earlier"></button>
+            <button id="laterPartBtn" type="button" data-icon="arrow-move-right" data-name="Move later"></button>
+          </div>
+        </div>
+        <div id="topPanel" hidden>
+          <div class="which" dir="ltr"><button id="topDoneBtn" type="button" data-icon="check" data-name="Done"></button><span id="topIcon" data-icon="typography"></span><span id="topName" class="name" dir="auto"></span></div>
+          <textarea id="topText" rows="2" dir="auto" data-t-aria="Text"></textarea>
+          <div id="topColors" dir="ltr"><button type="button" data-color="#ffffff" data-name="White"></button><button type="button" data-color="#000000" data-name="Black"></button><button type="button" data-color="#ffdd27" data-name="Yellow"></button><button type="button" data-color="#ff8b00" data-name="Orange"></button><button type="button" data-color="#e24b4a" data-name="Red"></button><button type="button" data-color="#238aff" data-name="Blue"></button><input id="topColor" type="color" data-name="Another color"></div>
+          <div id="topWhere">
+            <div id="topPlace" dir="ltr" role="group" data-t-aria="Place"><button type="button" data-place="nw" data-name="Top left"></button><button type="button" data-place="n" data-name="Top"></button><button type="button" data-place="ne" data-name="Top right"></button><button type="button" data-place="w" data-name="Left"></button><button type="button" data-place="c" data-name="Middle"></button><button type="button" data-place="e" data-name="Right"></button><button type="button" data-place="sw" data-name="Bottom left"></button><button type="button" data-place="s" data-name="Bottom"></button><button type="button" data-place="se" data-name="Bottom right"></button></div>
+            <div>
+              <label id="topSizeLabel" data-name="Size"><input id="topSize" type="range" step="1" data-t-aria="Size"></label>
+              <label id="topSoundLabel"><input id="topSound" type="checkbox"> <span data-t>With its sound</span></label>
+              <label id="topWholeLabel"><input id="topWhole" type="checkbox"> <span data-t>The whole movie</span></label>
+            </div>
+          </div>
+          <div class="row"><label for="topFrom" data-t>From</label><input id="topFrom" type="text" dir="ltr" autocomplete="off"><button id="topFromBtn" type="button" data-icon="arrow-bar-to-left" data-name="Start here"></button></div>
+          <div id="topUntil" class="row"><label for="topTo" data-t>Until</label><input id="topTo" type="text" dir="ltr" autocomplete="off"><button id="topToBtn" type="button" data-icon="arrow-bar-to-right" data-name="End here"></button></div>
+          <div class="row" dir="ltr"><button id="topPartBtn" type="button" data-icon="clock-play" data-name="Choose the part"></button></div>
+        </div>
+      </section>
+    </div>
+    <div class="stage">
+      <div id="movieScreen">
+        <div id="movieFrame">
+          <video id="movieA" preload="auto"></video>
+          <video id="movieB" preload="auto" hidden></video>
+          <img id="movieStill" alt="" hidden>
+        </div>
+      </div>
+      <p id="movieNote" class="muted note" hidden></p>
+      <div class="playing">
+        <button id="moviePlayBtn" type="button" data-icon="player-play" data-name="Play"></button>
+        <span id="movieNow" class="time"></span>
+        <div id="movieLine" class="line"><div class="track"></div><input id="movieSeek" class="seek" type="range" min="0" step="0.05" data-t-aria="Position"></div>
+      </div>
+      <p id="movieMessage" class="error say" role="status" hidden></p>
     </div>
   </div>
-  <p id="movieNote" class="muted" hidden></p>
-  <div class="line" dir="ltr">
-    <div class="track"></div>
-    <input id="movieSeek" class="seek" type="range" min="0" step="0.05" data-t-aria="Position">
-  </div>
-  <div class="row between">
-    <div class="row">
-      <button id="moviePlayBtn" type="button" data-t>Play</button>
-      <button id="splitBtn" type="button" data-t>Split here</button>
-      <button id="addPartBtn" type="button" data-t>Add a video here</button>
-      <button id="addTitleBtn" type="button" data-t>Add a title screen</button>
-    </div>
-    <span id="movieNow" class="muted" dir="ltr"></span>
-  </div>
-  <div id="topPanel" hidden>
-    <p id="topName" class="name" dir="auto"></p>
-    <textarea id="topText" rows="2" dir="auto" data-t-aria="Text"></textarea>
-    <div class="row">
-      <label><span data-t>Place</span> <select id="topPlace"><option value="" disabled hidden data-t>Moved by hand</option><option value="nw" data-t>Top left</option><option value="n" data-t>Top</option><option value="ne" data-t>Top right</option><option value="w" data-t>Left</option><option value="c" data-t>Middle</option><option value="e" data-t>Right</option><option value="sw" data-t>Bottom left</option><option value="s" data-t>Bottom</option><option value="se" data-t>Bottom right</option></select></label>
-      <label><span data-t>Size</span> <input id="topSize" type="range" step="1"></label>
-      <label id="topColorLabel"><span data-t>Color</span> <input id="topColor" type="color"></label>
-      <label id="topSoundLabel"><input id="topSound" type="checkbox"> <span data-t>With its sound</span></label>
-    </div>
-    <div class="row">
-      <label id="topWholeLabel"><input id="topWhole" type="checkbox"> <span data-t>The whole movie</span></label>
-      <span class="row"><label for="topFrom" data-t>From</label><input id="topFrom" type="text" dir="ltr" autocomplete="off"><button id="topFromBtn" type="button" data-t>Start here</button></span>
-      <span id="topUntil" class="row"><label for="topTo" data-t>Until</label><input id="topTo" type="text" dir="ltr" autocomplete="off"><button id="topToBtn" type="button" data-t>End here</button></span>
-      <button id="topPartBtn" type="button" data-t>Choose the part</button>
-    </div>
-    <div class="row">
-      <button id="topDoneBtn" type="button" class="primary" data-t>Done</button>
-      <button id="topDropBtn" type="button" data-t>Remove</button>
-      <span class="muted" data-t>Drag it on the picture to move it.</span>
+  <div id="timeline">
+    <div id="timeInner">
+      <div id="ruler"></div>
+      <div id="lanes" role="group" data-t-aria="On top of the movie"></div>
+      <div id="strip" role="group" data-t-aria="Parts of the movie"></div>
+      <div id="dropMark" hidden></div>
+      <div id="playhead"></div>
     </div>
   </div>
-  <div id="movieRest">
-  <div id="strip" dir="ltr" role="group" data-t-aria="Parts of the movie"></div>
-  <div id="partTools" class="row">
-    <span class="muted" data-t>This part:</span>
-    <button id="changePartBtn" type="button" data-t>Start and end</button>
-    <label id="blackLabel" hidden><span data-t>Seconds</span> <input id="blackLasts" type="text" dir="ltr" inputmode="decimal" autocomplete="off"></label>
-    <button id="earlierBtn" type="button" data-t>Move earlier</button>
-    <button id="laterPartBtn" type="button" data-t>Move later</button>
-    <button id="dropPartBtn" type="button" data-t>Leave out</button>
-  </div>
-  <div id="topRow" class="row">
-    <span class="muted" data-t>Put on top:</span>
-    <button id="addTextBtn" type="button" data-t>Text</button>
-    <button id="addPictureBtn" type="button" data-t>Logo or picture</button>
-    <button id="addSmallBtn" type="button" data-t>Small video</button>
-    <div id="topChips"></div>
-  </div>
-  <div class="row">
-    <button id="movieSaveBtn" type="button" class="primary" data-t>Save the movie</button>
-    <div>
-      <p id="movieLength" class="muted"></p>
-      <p id="movieFormat" class="muted"></p>
-    </div>
-  </div>
-  </div>
-  <p id="movieMessage" class="error" role="status" hidden></p>
 </main>
 
-<main id="cut" hidden>
-  <div class="row">
-    <button id="backBtn" type="button" data-t>Back</button>
-    <h2 id="cutName" class="name" dir="auto"></h2>
+<main id="cut" class="screen" hidden>
+  <div class="top">
+    <button id="backBtn" type="button" data-icon="arrow-left" data-name="Back"></button>
+    <hr>
+    <button id="saveBtn" type="button" class="primary" data-t>Save the part</button>
+    <span id="length" class="time"></span>
   </div>
-  <div id="screen">
-    <video id="player" preload="auto"></video>
-    <img id="still" alt="" hidden>
-  </div>
-  <p id="cutNote" class="muted" hidden></p>
-  <!-- Time runs from left to right in Arabic too, as in every player. -->
-  <div class="line" dir="ltr">
-    <div class="track"><div id="marked"></div></div>
-    <input id="seek" class="seek" type="range" min="0" step="0.05" data-t-aria="Position">
-  </div>
-  <div class="row between">
-    <div class="row">
-      <button id="playBtn" type="button" data-t>Play</button>
-      <button id="playPartBtn" type="button" data-t>Play the part</button>
-    </div>
-    <span id="now" class="muted" dir="ltr"></span>
-  </div>
-  <div id="marks">
-    <div>
+  <div class="work">
+    <div class="side">
       <label for="from" data-t>Start</label>
-      <div class="row"><input id="from" type="text" dir="ltr" autocomplete="off"><button id="fromBtn" type="button" data-t>Start here</button></div>
-    </div>
-    <div>
+      <div class="row" dir="ltr"><button id="fromBtn" type="button" data-icon="arrow-bar-to-left" data-name="Start here"></button><input id="from" type="text" autocomplete="off"></div>
       <label for="to" data-t>End</label>
-      <div class="row"><input id="to" type="text" dir="ltr" autocomplete="off"><button id="toBtn" type="button" data-t>End here</button></div>
-    </div>
-  </div>
-  <div id="placeRow" hidden>
+      <div class="row" dir="ltr"><button id="toBtn" type="button" data-icon="arrow-bar-to-right" data-name="End here"></button><input id="to" type="text" autocomplete="off"></div>
+      <div id="placeRow" hidden>
     <label class="pick"><input type="radio" name="place" value="push" checked> <span data-t>Put it in here. What comes after it moves later.</span></label>
     <label class="pick"><input type="radio" name="place" value="cover"> <span data-t>Cover what is there. What comes after it stays in its place.</span></label>
   </div>
-  <div class="row">
-    <button id="saveBtn" type="button" class="primary" data-t>Save the part</button>
-    <span id="length" class="muted"></span>
+    </div>
+    <div class="stage">
+      <div id="screen" dir="ltr"><video id="player" preload="auto"></video><img id="still" alt="" hidden></div>
+      <p id="cutNote" class="muted note" hidden></p>
+      <div class="playing">
+        <button id="playBtn" type="button" data-icon="player-play" data-name="Play"></button><button id="playPartBtn" type="button" data-icon="clock-play" data-name="Play the part"></button>
+        <span id="now" class="time"></span>
+        <div class="line"><div class="track"><div id="marked"></div></div><input id="seek" class="seek" type="range" min="0" step="0.05" data-t-aria="Position"></div>
+      </div>
+      <p id="cutMessage" class="error say" role="status" hidden></p>
+    </div>
   </div>
-  <p id="cutMessage" class="error" role="status" hidden></p>
 </main>
 <footer>
-  <span class="muted" data-t>Saving to</span> <span id="folder" dir="ltr"></span>
-  <button id="openBtn" data-t>Open folder</button>
-  <button id="folderBtn" data-t>Change</button>
+  <button id="openBtn" type="button" data-icon="folder-open" data-name="Open folder"></button>
+  <button id="folderBtn" type="button" data-icon="edit" data-name="Change the folder"></button>
+  <span class="muted" data-t>Saving to</span> <span id="folder"></span>
 </footer>
+<div id="tip" dir="auto" hidden></div>
 <script src="api.js"></script>
 <script src="strings.js"></script>
 <script src="app.js"></script>
+<script src="icons.js"></script>
+<script src="faces.js"></script>
 <script src="viewer.js"></script>
 <script src="cut.js"></script>
 <script src="edit.js"></script>
@@ -402,5 +358,7 @@
 <script src="merge.js"></script>
 <script src="movie.js"></script>
 <script src="tops.js"></script>
+<script src="timeline.js"></script>
+<script src="look.js"></script>
 </body>
 </html>

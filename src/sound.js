@@ -19,7 +19,6 @@ async function openSound(path, own) {
     return $('message').scrollIntoView({ block: 'nearest' })
   }
   sound = { ...file, video: file.video && isVideo(now.format), music: null, wanted: now }
-  $('soundName').textContent = $('soundName').title = path.split(/[\\/]/).pop()
   $('keepSound').checked = true
   $('evenSound').checked = false
   $('ownVolume').value = 100

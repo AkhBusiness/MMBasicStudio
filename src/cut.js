@@ -20,12 +20,10 @@ async function openCut(path) {
 }
 
 function showCutScreen(file, use) {
-  const { path } = file
   cut = { ...file, start: use?.start ?? 0, end: use?.end ?? file.duration, use }
   $('placeRow').hidden = use?.at === undefined
   document.querySelector('[name="place"][value="push"]').checked = true
   $('saveBtn').textContent = t(($('saveBtn').dataset.t = use?.save ?? 'Save the part'))
-  $('cutName').textContent = $('cutName').title = path.split(/[\\/]/).pop()
   $('home').hidden = $('movie').hidden = true
   $('cut').hidden = false
   cutView.open(file)

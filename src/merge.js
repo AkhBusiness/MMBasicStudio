@@ -50,19 +50,19 @@ function showMerge() {
     const problem = wrong(file)
     const state = make('span', `state ${problem ? 'error' : 'muted'}`, problem ? t(problem) : file.duration ? clock(file.duration) : t('Reading...'))
     const actions = make('div', 'actions', '')
-    const button = (text, label, disabled, action) => {
-      const b = make('button', '', text)
-      b.type = 'button'
-      b.title = b.ariaLabel = t(label)
+    const button = (icon, label, disabled, action) => {
+      const b = iconButton(icon, label, action)
       b.disabled = disabled
       b.dataset.action = label
-      b.addEventListener('click', action)
       actions.append(b)
     }
-    button('↑', 'Move up', i === 0, () => move(i, i - 1, 'Move up'))
-    button('↓', 'Move down', i === list.length - 1, () => move(i, i + 1, 'Move down'))
-    button(t('Leave out'), 'Leave out', false, () => { list.splice(i, 1); sayMerge(''); showMerge() })
-    row.append(name, state, actions)
+    button('arrow-up', 'Move up', i === 0, () => move(i, i - 1, 'Move up'))
+    button('arrow-down', 'Move down', i === list.length - 1, () => move(i, i + 1, 'Move down'))
+    button('x', 'Leave out', false, () => { list.splice(i, 1); sayMerge(''); showMerge() })
+    const about = make('div', 'about', ''), second = make('div', 'second', '')
+    second.append(actions, state)
+    about.append(name, second)
+    row.append(makeFace(file.path), about)
     return row
   }))
   const known = list.every((f) => f.duration)

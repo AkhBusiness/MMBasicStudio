@@ -19,7 +19,6 @@ async function openSubs(path, own) {
   }
   const choices = file.subtitles.filter((s) => s.text).map((s) => ({ track: s.index, language: s.language, title: s.title, lines: null }))
   subs = { ...file, choices, chosen: null, wanted: now }
-  $('subsName').textContent = $('subsName').title = path.split(/[\\/]/).pop()
   $('home').hidden = true
   $('subs-screen').hidden = false
   subsView.open(subs)

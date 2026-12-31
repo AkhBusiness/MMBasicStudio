@@ -102,15 +102,33 @@ const ARABIC = {
   'Make a movie': 'إنشاء فيلم',
   'Movie': 'فيلم',
   'Saving': 'جارٍ الحفظ',
+  'View': 'عرض',
+  'Format and quality': 'الصيغة والجودة',
+  'Pictures of the videos': 'صور الفيديوهات',
+  'Folder for saving': 'مجلد الحفظ',
+  'Videos': 'الفيديوهات',
+  'Settings': 'الإعدادات',
+  'Timeline': 'الخط الزمني',
+  'Zoom in': 'تكبير',
+  'Zoom out': 'تصغير',
+  'Put a part of it in here': 'ضع جزءًا منه هنا',
+  'Choose the start and the end': 'اختيار البداية والنهاية',
+  'Change the folder': 'تغيير المجلد',
+  'On top of the movie': 'فوق الفيلم',
+  'White': 'أبيض',
+  'Black': 'أسود',
+  'Yellow': 'أصفر',
+  'Orange': 'برتقالي',
+  'Red': 'أحمر',
+  'Blue': 'أزرق',
+  'Another color': 'لون آخر',
   'Your text': 'اكتب النص هنا',
   'Text': 'نص',
-  'Put on top:': 'ضع فوق الفيلم:',
   'Logo or picture': 'شعار أو صورة',
   'Small video': 'فيديو صغير',
   'Add a title screen': 'إضافة شاشة عنوان',
   'Title screen': 'شاشة عنوان',
   'Place': 'المكان',
-  'Moved by hand': 'نُقل يدويًا',
   'Top left': 'أعلى اليسار',
   'Top': 'الأعلى',
   'Top right': 'أعلى اليمين',
@@ -138,8 +156,6 @@ const ARABIC = {
   'Split here': 'تقسيم هنا',
   'Add a video here': 'إضافة فيديو هنا',
   'Parts of the movie': 'أجزاء الفيلم',
-  'This part:': 'هذا الجزء:',
-  'Start and end': 'البداية والنهاية',
   'Move earlier': 'تقديم',
   'Move later': 'تأخير',
   'Save the movie': 'حفظ الفيلم',
@@ -177,7 +193,7 @@ const ARABIC = {
   'Saved as {format}': 'تم الحفظ بصيغة {format}',
   'Cancelled': 'أُلغي',
   'Not finished': 'لم يكتمل',
-  'Start': 'بدء',
+  'Start saving': 'بدء الحفظ',
   'Finished': 'اكتمل',
   'Not successful': 'لم ينجح',
   'All files are finished': 'اكتملت كل الملفات',
@@ -217,6 +233,9 @@ function translatePage() {
   document.documentElement.lang = language
   document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr'
   for (const el of document.querySelectorAll('[data-t]')) el.textContent = t((el.dataset.t ||= el.textContent))
+  for (const el of document.querySelectorAll('[data-name]')) setName(el, el.dataset.name)
+  // The button for the other language is in that language.
+  setName($('languageBtn'), language === 'ar' ? 'English' : 'العربية')
   for (const el of document.querySelectorAll('[data-t-label]')) el.label = t(el.dataset.tLabel)
   for (const el of document.querySelectorAll('[data-t-placeholder]')) el.placeholder = t(el.dataset.tPlaceholder)
   for (const el of document.querySelectorAll('[data-t-aria]')) el.ariaLabel = t(el.dataset.tAria)

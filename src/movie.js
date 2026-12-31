@@ -8,7 +8,7 @@ const beginOf = (i) => lasting(movie.parts.slice(0, i))
 // A black part is only counted through.
 const BLACK = { plays: false, video: false, sound: true, duration: Infinity }
 const lookOf = (part) => (part.black ? BLACK : movie.looks[part.path])
-const fileName = (path) => path.split(/[\\/]/).pop()
+const timesOf = (part) => `${exactClock(part.start)} – ${exactClock(part.end)}  (${exactClock(part.end - part.start)})`
 
 // What is seen between two moments. Crumbs shorter than a picture are left out.
 function partsBetween(parts, from, to) {
@@ -45,7 +45,8 @@ async function openMovie(parts, row, tops = []) {
   }
   parts = parts.map((p) => ({ ...p, start: p.start ?? 0, end: p.end ?? looks[p.path].duration }))
   // A finished movie stays as it is. Changing it makes another one.
-  movie = { looks, parts, tops, top: null, size: sizeOfMovie(parts, looks), now: 0, at: 0, wanted: now, own: row?.format, row: row && canStart(row) ? row : null, undo: [], redo: [] }
+  zoom = 1
+  movie = { looks, parts, tops, scale: 0, top: null, size: sizeOfMovie(parts, looks), now: 0, at: 0, wanted: now, own: row?.format, row: row && canStart(row) ? row : null, undo: [], redo: [] }
   $('home').hidden = true
   $('movie').hidden = false
   sayMovie('')
@@ -69,8 +70,10 @@ function closeMovie() {
     if (inner.tagName === 'VIDEO') inner.removeAttribute('src')
   }
   topViews.clear()
+  seen = null
   $('movie').hidden = true
   $('home').hidden = false
+  forgetFaces()
 }
 
 // A movie that was changed is on the list at once, so that it is not lost when the app is closed.
@@ -120,13 +123,14 @@ function dropPart() {
   const begin = beginOf(now)
   changeMovie(parts.filter((_, i) => i !== now), begin)
 }
-function movePart(by) {
-  const { parts, now, at } = movie
-  const into = at - beginOf(now)
+function moveTo(from, to) {
+  const { parts, at } = movie
+  const into = Math.min(Math.max(at - beginOf(from), 0), lengthOf(parts[from]) - 0.01)
   const next = [...parts]
-  next.splice(now + by, 0, ...next.splice(now, 1))
-  changeMovie(next, lasting(next.slice(0, now + by)) + into)
+  next.splice(to, 0, ...next.splice(from, 1))
+  changeMovie(next, lasting(next.slice(0, to)) + into)
 }
+const movePart = (by) => moveTo(movie.now, movie.now + by)
 
 // Choosing the start and the end is done on the cut screen.
 function changePart() {
@@ -332,41 +336,38 @@ async function drawPictures() {
 }
 function showPictures() {
   movie.parts.forEach((part, i) => {
-    const url = pictures.get(pictureKey(part)), img = $('strip').children[i]?.querySelector('img')
-    if (img && url && img.src !== url) img.src = url
-    if (img) img.hidden = !url
+    const url = !part.black && pictures.get(pictureKey(part)), el = $('strip').children[i]
+    if (el && url) el.style.setProperty('--picture', `url("${url}")`)
   })
+}
+
+// The videos of this movie. Pressing one puts a part of it in.
+function showMedia() {
+  const add = iconButton('plus', 'Add a video here', () => addToMovie())
+  add.id = 'addPartBtn'
+  $('media').replaceChildren(...Object.keys(movie.looks).map((path) => {
+    const b = Object.assign(document.createElement('button'), { type: 'button', className: 'medium' })
+    const name = Object.assign(document.createElement('span'), { className: 'name', textContent: fileName(path), dir: 'auto' })
+    b.append(makeFace(path), name)
+    setName(b, 'Put a part of it in here')
+    b.ariaLabel = `${fileName(path)}: ${b.tip}`
+    b.addEventListener('click', () => addToMovie(path))
+    return b
+  }), add)
 }
 
 // Everything that only changes with the parts or the language.
 function showMovie() {
   if (!movie) return
   const { parts, looks, wanted: now } = movie
-  $('strip').replaceChildren(...parts.map((part, i) => {
-    const make = (tag, className, text = '') => Object.assign(document.createElement(tag), { className, textContent: text })
-    const b = make('button', 'part')
-    b.type = 'button'
-    // Longer parts are wider, but every part can be seen and clicked.
-    b.style.flexGrow = Math.max(1, lengthOf(part))
-    const img = make('img', '')
-    img.alt = ''
-    img.hidden = true
-    const title = part.black ? t('Title screen') : fileName(part.path)
-    const name = make('span', 'partName', title)
-    name.dir = 'auto'
-    b.append(img, name, make('span', 'partTime', clock(lengthOf(part))), make('i', ''))
-    b.title = `${title}\n${exactClock(part.start)} – ${exactClock(part.end)}`
-    b.addEventListener('click', () => goTo(beginOf(i)))
-    return b
-  }))
+  buildParts()
+  showMedia()
   const all = Object.keys(looks).filter((path) => [...parts, ...movie.tops].some((p) => p.path === path)).map((path) => looks[path])
   $('movieNote').hidden = all.every((l) => l.plays)
   $('movieNote').textContent = t('Some of these videos cannot be played here, so you see still pictures without sound. They are saved normally.')
-  $('movieLength').textContent = t('Length: {time}', { time: clock(lasting(parts)) })
-  $('movieFormat').textContent = t('It will be saved as {format}. You can change this on the main screen.', { format: nameOf(now.format) })
+  $('movieSaveBtn').tip = t('It will be saved as {format}. You can change this on the main screen.', { format: nameOf(now.format) })
   $('movieSeek').max = lasting(parts)
   if ($('movieMessage').dataset.text) sayMovie($('movieMessage').dataset.text)
-  showPictures()
   drawPictures()
   showTops()
   showPlace()
@@ -374,26 +375,27 @@ function showMovie() {
 
 let seen = null
 function showPlace() {
-  const { parts, now, at } = movie
-  $('moviePlayBtn').textContent = t(playing ? 'Pause' : 'Play')
+  const { parts, now, at } = movie, part = parts[now]
+  showPlaying($('moviePlayBtn'), playing)
   $('movieSeek').value = at
   $('movieSeek').ariaValueText = exactClock(at)
   $('movieNow').textContent = `${exactClock(at)} / ${exactClock(lasting(parts))}`
-  const { black } = parts[now]
-  $('dropPartBtn').disabled = !black && parts.filter((p) => p.path).length < 2
-  $('changePartBtn').hidden = !!black
-  $('blackLabel').hidden = !black
-  if (black && document.activeElement !== $('blackLasts')) $('blackLasts').value = Number(lengthOf(parts[now]).toFixed(2))
+  $('dropPartBtn').disabled = movie.top === null && !part.black && parts.filter((p) => p.path).length < 2
+  $('changePartBtn').hidden = !!part.black
+  $('blackLabel').hidden = !part.black
+  if (part.black && document.activeElement !== $('blackLasts')) $('blackLasts').value = Number(lengthOf(part).toFixed(2))
   $('earlierBtn').disabled = now === 0
   $('laterPartBtn').disabled = now === parts.length - 1
-  ;[...$('strip').children].forEach((b, i) => {
-    b.ariaPressed = String(i === now)
-    b.lastChild.hidden = i !== now
-    if (i === now) b.lastChild.style.left = `${Math.min(100, ((at - beginOf(now)) / lengthOf(parts[now])) * 100)}%`
-  })
-  const b = $('strip').children[now]
-  if (b && b !== seen) b.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  seen = b
+  ;[...$('strip').children].forEach((b, i) => { b.ariaPressed = String(i === now && movie.top === null) })
+  // The settings are about this part.
+  const key = `${now} ${part.path} ${language}`
+  if (seen !== key) {
+    seen = key
+    $('partFace').replaceChildren(...(part.black ? [] : [makeFace(part.path)]))
+    $('partName').textContent = $('partName').title = part.black ? t('Title screen') : fileName(part.path)
+  }
+  $('partTimes').textContent = part.black ? '' : timesOf(part)
+  layPlayhead()
   playTops()
 }
 
@@ -407,11 +409,10 @@ $('movieBackBtn').addEventListener('click', closeMovie)
 $('moviePlayBtn').addEventListener('click', () => (playing ? stop() : play()))
 $('movieSeek').addEventListener('input', () => goTo(Number($('movieSeek').value)))
 $('splitBtn').addEventListener('click', split)
-$('dropPartBtn').addEventListener('click', dropPart)
+$('dropPartBtn').addEventListener('click', () => (movie.top === null ? dropPart() : dropTop()))
 $('earlierBtn').addEventListener('click', () => movePart(-1))
 $('laterPartBtn').addEventListener('click', () => movePart(1))
 $('changePartBtn').addEventListener('click', changePart)
-$('addPartBtn').addEventListener('click', () => addToMovie())
 $('blackLasts').addEventListener('change', () => {
   const lasts = Number(plainNumber($('blackLasts').value))
   if (lasts >= 0.1 && lasts <= 3600) return setBlackLength(lasts)

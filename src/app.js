@@ -84,7 +84,7 @@ const BUTTONS = {
   done: [['Show in folder', show], ['Remove', remove]],
   failed: [['Try again', retry], ['Remove', remove]],
   cancelled: [['Try again', retry], ['Remove', remove]],
-  stopped: [['Start', retry], ['Remove', remove]]
+  stopped: [['Start saving', retry], ['Remove', remove]]
 }
 
 function add(paths) {
@@ -98,7 +98,7 @@ function add(paths) {
 
 function newFile(path) {
   const make = (tag, className) => Object.assign(document.createElement(tag), { className })
-  const file = { path, row: make('li', 'item'), label: make('span', 'name'), status: make('span', 'state muted'), actions: make('div', 'actions'), bar: make('progress', ''), box: make('input', ''), choice: make('select', '') }
+  const file = { path, row: make('li', 'item'), label: make('span', 'name'), status: make('span', 'state muted'), actions: make('div', 'actions'), bar: make('progress', ''), box: make('input', ''), choice: make('select', ''), face: null }
   file.label.dir = 'auto'
   file.label.textContent = path.split(/[\\/]/).pop()
   file.label.title = path
@@ -106,9 +106,10 @@ function newFile(path) {
   file.box.type = 'checkbox'
   file.box.addEventListener('change', () => { file.picked = file.box.checked; say(''); showList() })
   file.choice.addEventListener('change', () => { file.format = file.choice.value; showList() })
-  const second = make('div', 'second')
-  second.append(file.status, file.choice)
-  file.row.append(file.box, file.label, second, file.actions, file.bar)
+  const about = make('div', 'about'), second = make('div', 'second')
+  second.append(file.actions, file.choice, file.status)
+  about.append(file.label, second, file.bar)
+  file.row.append(file.box, about)
   files.push(file)
   $('items').append(file.row)
   return file
@@ -136,6 +137,10 @@ function nameMerge(file) {
 }
 
 function nameMovie(file) {
+  if (file.face && file.face.dataset.path !== file.path) {
+    file.face.remove()
+    file.face = null
+  }
   file.label.textContent = file.path.split(/[\\/]/).pop()
   file.label.title = [...new Set([...file.movie, ...(file.tops ?? [])].map((p) => p.path).filter(Boolean))].join('\n')
 }
@@ -196,7 +201,14 @@ function showFormat(file) {
   file.choice.ariaLabel = t('Convert to')
 }
 
+// What the buttons look like. Their names show when pointing at them.
+const BUTTON_ICONS = { Cut: 'scissors', Edit: 'crop', Sound: 'volume', Subtitles: 'badge-cc', Remove: 'x', Cancel: 'circle-x', 'Show in folder': 'folder-open', 'Try again': 'refresh', 'Start saving': 'player-play', Change: 'edit' }
+
 function showFile(file) {
+  if (!file.face) {
+    file.face = makeFace(file.path, file.movie ? 'movie' : file.merge ? 'arrows-join' : '')
+    file.box.after(file.face)
+  }
   showFormat(file)
   file.box.disabled = isGoing(file)
   file.box.ariaLabel = t('Select this file')
@@ -204,11 +216,9 @@ function showFile(file) {
   file.status.classList.toggle('error', file.state === 'failed')
   const buttons = file.movie && !isGoing(file) ? [['Change', (f) => openMovie(f.movie, f, f.tops)], ...BUTTONS[file.state]] : BUTTONS[file.state]
   file.actions.replaceChildren(...buttons.map(([label, action]) => {
-    const b = document.createElement('button')
-    b.textContent = t(label)
-    if (label === 'Remove') b.title = t('Takes it off this list. Your files stay where they are.')
+    const b = iconButton(BUTTON_ICONS[label], label, () => action(file))
+    if (label === 'Remove') setName(b, label, 'Takes it off this list. Your files stay where they are.')
     b.disabled = !!file.stop
-    b.addEventListener('click', () => action(file))
     return b
   }))
 }
@@ -217,28 +227,27 @@ const isOver = (f) => f.state === 'done' || f.state === 'cancelled'
 const isGoing = (f) => f.state === 'waiting' || f.state === 'active'
 function showList() {
   $('files').hidden = !files.length
+  $('drop').hidden = !!files.length
   const ready = files.filter((f) => f.state === 'ready'), free = files.filter((f) => !isGoing(f)), picked = free.filter((f) => f.picked)
   for (const f of files) f.box.checked = !!f.picked
-  $('pickRow').hidden = files.length < 2
   $('pickAll').disabled = !free.length
   $('pickAll').checked = !!free.length && picked.length === free.length
   $('pickAll').indeterminate = !!picked.length && picked.length < free.length
   $('dropBtn').disabled = !picked.length
-  $('movieBtn').hidden = !ready.length
   $('movieBtn').disabled = !ready.some((f) => f.picked)
-  $('mergeBtn').hidden = ready.length < 2
   $('mergeBtn').disabled = ready.filter((f) => f.picked).length < 2
   const count = picked.filter(canStart).length
   $('convertBtn').textContent = t('Convert') + (count ? ` (${count})` : '')
   showChoices()
-  $('stopBtn').hidden = files.filter(isGoing).length < 2
-  $('clearBtn').hidden = !files.some(isOver)
+  $('stopBtn').disabled = !files.some(isGoing)
+  $('clearBtn').disabled = !files.some(isOver)
   saveList()
 }
 
 function remove(file) {
   files.splice(files.indexOf(file), 1)
   file.row.remove()
+  forgetFaces()
   showList()
 }
 // Stopping takes a moment. work() then marks the file as cancelled.
@@ -370,12 +379,14 @@ $('dropBtn').addEventListener('click', () => files.filter((f) => f.picked && !is
 $('stopBtn').addEventListener('click', () => files.filter(isGoing).forEach(cancel))
 $('clearBtn').addEventListener('click', () => files.filter(isOver).forEach(remove))
 
-$('addBtn').addEventListener('click', async () => {
+const addFiles = async () => {
   const r = await window.api.chooseFiles()
   if (r.error) say(r.error)
   else if (r.value.length) add(r.value)
-})
-window.api.onDrag((over) => $('drop').classList.toggle('over', over), (paths) => {
+}
+$('addBtn').addEventListener('click', addFiles)
+$('drop').addEventListener('click', addFiles)
+window.api.onDrag((over) => document.body.classList.toggle('over', over), (paths) => {
   if (!$('home').hidden) add(paths)
   else if (!$('movie').hidden) (/\.(png|jpe?g|webp|bmp)$/i.test(paths[0]) ? addPicture : addToMovie)(paths[0])
 })
@@ -428,7 +439,7 @@ addEventListener('contextmenu', (e) => {
 })
 
 function setLanguage(code) {
-  language = $('language').value = code
+  language = code
   translatePage()
   $('message').textContent = t(message)
   showChoices()
@@ -438,6 +449,7 @@ function setLanguage(code) {
   showSubs()
   showMerge()
   showMovie()
+  showTitle()
   showNews()
   files.forEach(showFile)
   showList()
@@ -446,16 +458,18 @@ async function keep(key, value) {
   const r = await window.api.setSetting(key, value)
   if (r.error) say(r.error)
 }
-$('language').addEventListener('change', () => {
-  setLanguage($('language').value)
+$('languageBtn').addEventListener('click', () => {
+  setLanguage(language === 'ar' ? 'en' : 'ar')
   keep('language', language)
 })
 for (const key of CHOICES) $(key).addEventListener('change', () => { showChoices(); files.forEach(showFormat); keep(key, $(key).value) })
 $('fit').addEventListener('input', showChoices)
 
 async function start() {
-  const { language: known, version, ...rest } = (await window.api.settings()).value ?? {}
+  const { language: known, version, hidden, ...rest } = (await window.api.settings()).value ?? {}
   for (const key of CHOICES) if ([...$(key).options].some((o) => o.value === rest[key])) $(key).value = rest[key]
+  for (const name of hidden?.split(',').filter(Boolean) ?? []) hiddenPanels.add(name)
+  showPanels()
   // The first time, follow Windows.
   setLanguage(known ?? (navigator.language.startsWith('ar') ? 'ar' : 'en'))
   showFolder(await window.api.folder())

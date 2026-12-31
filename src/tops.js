@@ -156,6 +156,8 @@ function addTop(kind, lasts, more) {
   const { size, place } = TOPS[kind]
   const top = { id: newId(), kind, from, to: from + lasts, whole: false, size, place, ...more }
   changeMovie(movie.parts, from, [...tops, top])
+  // Its settings are needed now.
+  setPanel('settings', true)
   openTop(top)
 }
 const addText = () => {
@@ -171,6 +173,7 @@ function addTitle() {
   const next = [...before, { black: id, start: 0, end: 5 }, ...partsBetween(parts, at, Infinity)]
   const top = { id, kind: 'text', from: begin, to: begin + 5, whole: false, size: 12, place: 'c', text: t('Your text'), color: '#ffffff' }
   changeMovie(next, begin, [...followParts(tops, parts, next), top])
+  setPanel('settings', true)
   openTop(top)
   $('topText').focus()
   $('topText').select()
@@ -215,18 +218,23 @@ function editTop(values, step) {
 }
 const stepDone = () => { if (movie) movie.step = null }
 
+const dropTop = () => changeMovie(movie.parts, movie.at, movie.tops.filter((top) => top.id !== movie.top))
+
 function openTop(top) {
   movie.top = top.id
   stepDone()
   const [from, to] = timeOfTop(top, lasting(movie.parts))
   if (movie.at < from || movie.at >= to) goTo(from)
   showTops()
+  showPlace()
 }
 function closeTop() {
   movie.top = null
   stepDone()
   sayMovie('')
   showTops()
+  showPlace()
+  $('settingsPanel').scrollIntoView({ block: 'start' })
 }
 
 // ---- On the picture ----
@@ -239,7 +247,8 @@ function viewOfTop(top) {
   let view = topViews.get(top.id)
   if (view?.key === key) return view
   view?.el.remove()
-  const el = Object.assign(document.createElement('div'), { className: 'top', hidden: true })
+  const el = Object.assign(document.createElement('div'), { className: 'onTop', hidden: true })
+  setName(el, 'Drag it on the picture to move it.')
   const inner = document.createElement(top.kind === 'text' ? 'canvas' : top.kind === 'video' && !still ? 'video' : 'img')
   if (still) {
     window.api.still(top.path, Math.min(top.start, Math.max(0, look.duration - 0.2))).then((r) => {
@@ -314,7 +323,7 @@ function showTops() {
     view.el.style.zIndex = tops.indexOf(top) + 1
     if (!view.el.isConnected) $('movieFrame').append(view.el)
   }
-  showChips()
+  buildLanes()
   showTopPanel()
   $('undoBtn').disabled = !movie.undo.length
   $('redoBtn').disabled = !movie.redo.length
@@ -347,43 +356,32 @@ function playTops() {
 
 const nameOfTop = (top) => (top.kind === 'text' ? top.text.trim().split('\n')[0] || t('Text') : fileName(top.path))
 
-function showChips() {
-  $('topChips').replaceChildren(...movie.tops.map((top) => {
-    const b = Object.assign(document.createElement('button'), { type: 'button', className: 'chip', textContent: nameOfTop(top), dir: 'auto' })
-    b.title = nameOfTop(top)
-    b.addEventListener('click', () => { stop(); openTop(top); $('topDoneBtn').focus() })
-    return b
-  }))
-}
-
-// While one of them is changed, its choices take the place of the row of parts.
+// What is chosen has its settings at the left. Otherwise they are about the part that is shown.
 function showTopPanel() {
   const top = chosenTop(), { size } = movie
-  $('movieRest').hidden = !!top
+  $('partPanel').hidden = !!top
   $('topPanel').hidden = !top
-  $('topRow').hidden = $('addTitleBtn').hidden = !size
-  for (const id of ['splitBtn', 'addPartBtn', 'addTitleBtn']) $(id).disabled = !!top
+  for (const id of ['addTextBtn', 'addPictureBtn', 'addSmallBtn', 'addTitleBtn']) $(id).disabled = !size
   if (!top) return
-  const set = (id, value) => { if (document.activeElement !== $(id) || $(id).type === 'range') $(id).value = value }
   const { min, max } = TOPS[top.kind], [from, to] = timeOfTop(top, lasting(movie.parts))
-  $('topName').hidden = top.kind === 'text'
-  $('topName').textContent = nameOfTop(top)
-  $('topText').hidden = $('topColorLabel').hidden = top.kind !== 'text'
+  setIcon($('topIcon'), TOP_ICONS[top.kind])
+  $('topName').textContent = $('topName').title = top.kind === 'text' ? t('Text') : nameOfTop(top)
+  $('topText').hidden = $('topColors').hidden = top.kind !== 'text'
   $('topSoundLabel').hidden = top.kind !== 'video' || !movie.looks[top.path].sound
-  $('topWholeLabel').hidden = top.kind === 'video'
-  $('topUntil').hidden = top.kind === 'video'
+  $('topWholeLabel').hidden = $('topUntil').hidden = top.kind === 'video'
   $('topPartBtn').hidden = top.kind !== 'video'
   if (top.kind === 'text') {
     if ($('topText').value !== top.text) $('topText').value = top.text
     $('topColor').value = top.color
+    for (const b of $('topColors').querySelectorAll('[data-color]')) b.ariaPressed = String(b.dataset.color === top.color)
   }
-  $('topPlace').value = top.place ?? ''
+  for (const b of $('topPlace').children) b.ariaPressed = String(b.dataset.place === top.place)
   Object.assign($('topSize'), { min, max })
   $('topSize').value = top.size
   $('topSound').checked = !!top.sound
   $('topWhole').checked = top.whole
-  set('topFrom', exactClock(from))
-  set('topTo', exactClock(to))
+  if (document.activeElement !== $('topFrom')) $('topFrom').value = exactClock(from)
+  if (document.activeElement !== $('topTo')) $('topTo').value = exactClock(to)
   for (const id of ['topFrom', 'topFromBtn', 'topTo', 'topToBtn']) $(id).disabled = top.whole
 }
 
@@ -392,13 +390,16 @@ $('addTitleBtn').addEventListener('click', addTitle)
 $('addPictureBtn').addEventListener('click', () => addPicture())
 $('addSmallBtn').addEventListener('click', addSmall)
 $('topDoneBtn').addEventListener('click', closeTop)
-$('topDropBtn').addEventListener('click', () => changeMovie(movie.parts, movie.at, movie.tops.filter((top) => top.id !== movie.top)))
+for (const b of $('topColors').querySelectorAll('[data-color]')) {
+  b.style.setProperty('--color', b.dataset.color)
+  b.addEventListener('click', () => editTop({ color: b.dataset.color }))
+}
+for (const b of $('topPlace').children) b.addEventListener('click', () => editTop({ place: b.dataset.place }))
 
 $('topText').addEventListener('input', () => editTop({ text: $('topText').value }, `${movie.top} text`))
 $('topColor').addEventListener('input', () => editTop({ color: $('topColor').value }, `${movie.top} color`))
 $('topSize').addEventListener('input', () => editTop({ size: Number($('topSize').value) }, `${movie.top} size`))
 for (const id of ['topText', 'topColor', 'topSize']) $(id).addEventListener('change', stepDone)
-$('topPlace').addEventListener('change', () => editTop({ place: $('topPlace').value }))
 $('topSound').addEventListener('change', () => editTop({ sound: $('topSound').checked }))
 $('topWhole').addEventListener('change', () => {
   const top = chosenTop()

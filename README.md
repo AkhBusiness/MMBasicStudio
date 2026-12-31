@@ -16,6 +16,8 @@ There is no public release yet. What is planned is in the [roadmap](ROADMAP.md).
 - **Merge** several files into one, in the order you choose, even when they are of different kinds
 - **Make a movie** from parts of several videos: split them, put one inside another, change the order, watch the result and save it once
 - **On top** of a movie: put a small video or a logo in a corner, write text, and add title screens
+- Every video has its own number, color and picture, so that you always see which one is which. On the **timeline**, drag a part to move it, or drag its edges to make it shorter.
+- Hide what you don't need with the **View** menu
 - **Edit** the picture: rotate, flip and crop it, or change the speed
 - **Sound**: change the volume, make loudness even, remove the sound, replace it or add music
 - **Subtitles**: add a subtitle file to a video, burn it into the picture, or save the subtitles inside a video as a file
@@ -40,4 +42,4 @@ To update, run the new setup over the old one. Your settings stay.
 
 ## Please note
 
-MMBasicStudio uses [FFmpeg](https://ffmpeg.org) and [Tauri](https://github.com/tauri-apps/tauri). Their licenses are in the `licenses` folder where MMBasicStudio is installed.
+MMBasicStudio uses [FFmpeg](https://ffmpeg.org), [Tauri](https://github.com/tauri-apps/tauri) and the icons of [Tabler](https://tabler.io/icons). Their licenses are in the `licenses` folder where MMBasicStudio is installed.
