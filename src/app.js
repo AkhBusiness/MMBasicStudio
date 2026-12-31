@@ -137,7 +137,7 @@ function nameMerge(file) {
 
 function nameMovie(file) {
   file.label.textContent = file.path.split(/[\\/]/).pop()
-  file.label.title = [...new Set(file.movie.map((p) => p.path))].join('\n')
+  file.label.title = [...new Set([...file.movie, ...(file.tops ?? [])].map((p) => p.path).filter(Boolean))].join('\n')
 }
 
 function describe(file) {
@@ -202,7 +202,7 @@ function showFile(file) {
   file.box.ariaLabel = t('Select this file')
   file.status.textContent = describe(file)
   file.status.classList.toggle('error', file.state === 'failed')
-  const buttons = file.movie && !isGoing(file) ? [['Change', (f) => openMovie(f.movie, f)], ...BUTTONS[file.state]] : BUTTONS[file.state]
+  const buttons = file.movie && !isGoing(file) ? [['Change', (f) => openMovie(f.movie, f, f.tops)], ...BUTTONS[file.state]] : BUTTONS[file.state]
   file.actions.replaceChildren(...buttons.map(([label, action]) => {
     const b = document.createElement('button')
     b.textContent = t(label)
@@ -277,8 +277,8 @@ async function saveList() {
     // Everything that is done in one go is on the list by then.
     await null
     changed = false
-    const r = await window.api.saveList(files.map(({ path, movie, part, merge, fix, mix, words, way, wanted, state, error, bytes, saved, picked, format }) =>
-      ({ path, movie, part, merge, fix, mix, words, way, wanted, state, error, bytes, saved, picked, format })))
+    const r = await window.api.saveList(files.map(({ path, movie, tops, size, part, merge, fix, mix, words, way, wanted, state, error, bytes, saved, picked, format }) =>
+      ({ path, movie, tops, size, part, merge, fix, mix, words, way, wanted, state, error, bytes, saved, picked, format })))
     if (r.error) say(r.error)
     await new Promise((done) => setTimeout(done, 300))
   }
@@ -310,7 +310,7 @@ async function work() {
     setState(file, 'active')
     // The save folder may have been deleted or unplugged. The app then uses Videos, so show that.
     showFolder(await window.api.folder())
-    const r = file.stop ? { cancelled: true } : await (file.movie ? window.api.movie(file.movie, file.wanted) : file.part ? window.api.cut(file.path, file.part) : file.merge ? window.api.merge(file.merge, file.wanted) : file.fix ? window.api.edit(file.path, file.fix, file.wanted) : file.mix ? window.api.sound(file.path, file.mix, file.wanted) : file.words ? window.api.subtitle(file.path, file.words, file.way, file.wanted) : window.api.convert(file.path, file.wanted))
+    const r = file.stop ? { cancelled: true } : await (file.movie ? window.api.movie(file.movie, await readyTops(file), file.wanted) : file.part ? window.api.cut(file.path, file.part) : file.merge ? window.api.merge(file.merge, file.wanted) : file.fix ? window.api.edit(file.path, file.fix, file.wanted) : file.mix ? window.api.sound(file.path, file.mix, file.wanted) : file.words ? window.api.subtitle(file.path, file.words, file.way, file.wanted) : window.api.convert(file.path, file.wanted))
     file.stop = false
     if (r.cancelled) setState(file, 'cancelled')
     else if (r.error) {
@@ -377,7 +377,7 @@ $('addBtn').addEventListener('click', async () => {
 })
 window.api.onDrag((over) => $('drop').classList.toggle('over', over), (paths) => {
   if (!$('home').hidden) add(paths)
-  else if (!$('movie').hidden) addToMovie(paths[0])
+  else if (!$('movie').hidden) (/\.(png|jpe?g|webp|bmp)$/i.test(paths[0]) ? addPicture : addToMovie)(paths[0])
 })
 
 // ---- The bottom bar and the choices that are kept ----
@@ -424,7 +424,7 @@ addEventListener('keydown', (e) => {
   if (e.key === 'F5' || (e.ctrlKey && e.code === 'KeyR')) e.preventDefault()
 })
 addEventListener('contextmenu', (e) => {
-  if (!e.target.closest('input[type=text]') && !String(getSelection())) e.preventDefault()
+  if (!e.target.closest('input[type=text], textarea') && !String(getSelection())) e.preventDefault()
 })
 
 function setLanguage(code) {

@@ -1,11 +1,13 @@
 // The movie screen: parts of several videos in one row, played as one, and saved once.
 // The buttons work on the part that is shown, so there is nothing to select first.
-let movie = null // { looks: { path: details }, parts: [{ path, start, end }], now, at, wanted, own, row, undo, redo, changed }
+let movie = null // { looks: { path: details }, parts: [{ path or black, start, end }], tops, top, size, now, at, wanted, own, row, undo, redo, step }
 
 const lengthOf = (part) => part.end - part.start
 const lasting = (parts) => parts.reduce((sum, p) => sum + lengthOf(p), 0)
 const beginOf = (i) => lasting(movie.parts.slice(0, i))
-const lookOf = (part) => movie.looks[part.path]
+// A black part is only counted through.
+const BLACK = { plays: false, video: false, sound: true, duration: Infinity }
+const lookOf = (part) => (part.black ? BLACK : movie.looks[part.path])
 const fileName = (path) => path.split(/[\\/]/).pop()
 
 // What is seen between two moments. Crumbs shorter than a picture are left out.
@@ -29,17 +31,21 @@ function sayMovie(text) {
 
 // ---- Opening and closing ----
 
-async function openMovie(parts, row) {
+async function openMovie(parts, row, tops = []) {
   const now = wanted(row?.format)
   if (!now) return
   const looks = {}
-  for (const path of new Set(parts.map((p) => p.path))) {
+  for (const path of new Set([...parts, ...tops.filter((top) => top.kind === 'video')].map((p) => p.path).filter(Boolean))) {
     if (!(looks[path] = await lookAt(path))) return
     looks[path].plays = true
   }
-  parts = parts.map((p) => ({ path: p.path, start: p.start ?? 0, end: p.end ?? looks[p.path].duration }))
+  for (const { path } of tops.filter((top) => top.kind === 'picture')) {
+    const r = await window.api.picture(path)
+    if (r.error) return say(r.error)
+  }
+  parts = parts.map((p) => ({ ...p, start: p.start ?? 0, end: p.end ?? looks[p.path].duration }))
   // A finished movie stays as it is. Changing it makes another one.
-  movie = { looks, parts, now: 0, at: 0, wanted: now, own: row?.format, row: row && canStart(row) ? row : null, undo: [], redo: [] }
+  movie = { looks, parts, tops, top: null, size: sizeOfMovie(parts, looks), now: 0, at: 0, wanted: now, own: row?.format, row: row && canStart(row) ? row : null, undo: [], redo: [] }
   $('home').hidden = true
   $('movie').hidden = false
   sayMovie('')
@@ -58,16 +64,22 @@ function closeMovie() {
   }
   for (const url of pictures.values()) if (url) URL.revokeObjectURL(url)
   pictures.clear()
+  for (const { el, inner } of topViews.values()) {
+    el.remove()
+    if (inner.tagName === 'VIDEO') inner.removeAttribute('src')
+  }
+  topViews.clear()
   $('movie').hidden = true
   $('home').hidden = false
 }
 
 // A movie that was changed is on the list at once, so that it is not lost when the app is closed.
 function keepMovie() {
-  const { parts, row, wanted: now, own } = movie
-  if (!row) movie.row = setState(Object.assign(newFile(parts[0].path), { movie: parts, wanted: now, format: own }), 'stopped')
+  const { parts, tops, size, row, wanted: now, own } = movie
+  const { path } = parts.find((p) => p.path)
+  if (!row) movie.row = setState(Object.assign(newFile(path), { movie: parts, tops, size, wanted: now, format: own }), 'stopped')
   else {
-    Object.assign(row, { movie: parts, path: parts[0].path })
+    Object.assign(row, { movie: parts, tops, size, path })
     nameMovie(row)
     if (row.state !== 'stopped') setState(row, 'stopped')
     saveList()
@@ -76,14 +88,14 @@ function keepMovie() {
 
 // ---- Changing the row of parts ----
 
-function changeParts(parts, at) {
+function changeMovie(parts, at, tops = followParts(movie.tops, movie.parts, parts)) {
   stop()
-  movie.undo.push({ parts: movie.parts, at: movie.at })
+  movie.undo.push({ parts: movie.parts, tops: movie.tops, at: movie.at })
   movie.redo = []
-  useParts(parts, at)
+  useMovie(parts, tops, at)
 }
-function useParts(parts, at) {
-  movie.parts = parts
+function useMovie(parts, tops, at) {
+  Object.assign(movie, { parts, tops, size: sizeOfMovie(parts, movie.looks), step: null, now: Math.min(movie.now, parts.length - 1) })
   sayMovie('')
   keepMovie()
   showMovie()
@@ -93,27 +105,27 @@ function back(from, to) {
   if (!movie[from].length) return
   stop()
   const last = movie[from].pop()
-  movie[to].push({ parts: movie.parts, at: movie.at })
-  useParts(last.parts, last.at)
+  movie[to].push({ parts: movie.parts, tops: movie.tops, at: movie.at })
+  useMovie(last.parts, last.tops, last.at)
 }
 
 function split() {
   const { parts, at } = movie
   const next = [...partsBetween(parts, 0, at), ...partsBetween(parts, at, Infinity)]
   if (next.length === parts.length) return sayMovie('A part begins or ends here already. Go to the place first.')
-  changeParts(next, at)
+  changeMovie(next, at)
 }
 function dropPart() {
   const { parts, now } = movie
   const begin = beginOf(now)
-  changeParts(parts.filter((_, i) => i !== now), begin)
+  changeMovie(parts.filter((_, i) => i !== now), begin)
 }
 function movePart(by) {
   const { parts, now, at } = movie
   const into = at - beginOf(now)
   const next = [...parts]
   next.splice(now + by, 0, ...next.splice(now, 1))
-  changeParts(next, lasting(next.slice(0, now + by)) + into)
+  changeMovie(next, lasting(next.slice(0, now + by)) + into)
 }
 
 // Choosing the start and the end is done on the cut screen.
@@ -123,10 +135,19 @@ function changePart() {
   const part = parts[now]
   showCutScreen(lookOf(part), {
     start: part.start, end: part.end, save: 'Done',
-    done: ({ start, end }) => changeParts(parts.map((p, i) => (i === now ? { ...p, start, end } : p)), beginOf(now))
+    done: ({ start, end }) => changeMovie(parts.map((p, i) => (i === now ? { ...p, start, end } : p)), beginOf(now))
   })
 }
-async function addToMovie(path) {
+// A title screen only has a length. Words that are there until its end stay until its end.
+function setBlackLength(lasts) {
+  const { parts, now, tops } = movie
+  const begin = beginOf(now), end = begin + lengthOf(parts[now])
+  const next = parts.map((p, i) => (i === now ? { ...p, end: p.start + lasts } : p))
+  const until = tops.map((top) => (!top.whole && top.from > begin - 0.02 && top.from < end && Math.abs(top.to - end) < 0.05 ? { ...top, to: top.to + lasts - end + begin } : top))
+  changeMovie(next, begin, followParts(until, parts, next))
+}
+// Asks for a file if there is none yet, and looks at it.
+async function chooseForMovie(path) {
   if (!movie || $('movie').hidden) return
   stop()
   if (!path) {
@@ -138,13 +159,18 @@ async function addToMovie(path) {
   const look = movie.looks[path] ?? (await lookAt(path))
   if (!movie) return
   if (!look) return sayMovie(message)
-  movie.looks[path] ??= { ...look, plays: true }
+  return (movie.looks[path] ??= { ...look, plays: true })
+}
+async function addToMovie(file) {
+  const look = await chooseForMovie(file)
+  if (!look) return
+  const { path } = look
   const { parts, at } = movie
   showCutScreen(look, {
     start: 0, end: look.duration, save: 'Put it in', at,
     done: ({ start, end }, cover) => {
       const part = { path, start, end }
-      changeParts([...partsBetween(parts, 0, at), part, ...partsBetween(parts, cover ? at + lengthOf(part) : at, Infinity)], at)
+      changeMovie([...partsBetween(parts, 0, at), part, ...partsBetween(parts, cover ? at + lengthOf(part) : at, Infinity)], at)
     }
   })
 }
@@ -325,25 +351,24 @@ function showMovie() {
     const img = make('img', '')
     img.alt = ''
     img.hidden = true
-    const name = make('span', 'partName', fileName(part.path))
+    const title = part.black ? t('Title screen') : fileName(part.path)
+    const name = make('span', 'partName', title)
     name.dir = 'auto'
     b.append(img, name, make('span', 'partTime', clock(lengthOf(part))), make('i', ''))
-    b.title = `${fileName(part.path)}\n${exactClock(part.start)} – ${exactClock(part.end)}`
+    b.title = `${title}\n${exactClock(part.start)} – ${exactClock(part.end)}`
     b.addEventListener('click', () => goTo(beginOf(i)))
     return b
   }))
-  const all = Object.keys(looks).filter((path) => parts.some((p) => p.path === path)).map((path) => looks[path])
+  const all = Object.keys(looks).filter((path) => [...parts, ...movie.tops].some((p) => p.path === path)).map((path) => looks[path])
   $('movieNote').hidden = all.every((l) => l.plays)
   $('movieNote').textContent = t('Some of these videos cannot be played here, so you see still pictures without sound. They are saved normally.')
   $('movieLength').textContent = t('Length: {time}', { time: clock(lasting(parts)) })
   $('movieFormat').textContent = t('It will be saved as {format}. You can change this on the main screen.', { format: nameOf(now.format) })
   $('movieSeek').max = lasting(parts)
-  $('undoBtn').disabled = !movie.undo.length
-  $('redoBtn').disabled = !movie.redo.length
-  $('dropPartBtn').disabled = parts.length < 2
   if ($('movieMessage').dataset.text) sayMovie($('movieMessage').dataset.text)
   showPictures()
   drawPictures()
+  showTops()
   showPlace()
 }
 
@@ -354,6 +379,11 @@ function showPlace() {
   $('movieSeek').value = at
   $('movieSeek').ariaValueText = exactClock(at)
   $('movieNow').textContent = `${exactClock(at)} / ${exactClock(lasting(parts))}`
+  const { black } = parts[now]
+  $('dropPartBtn').disabled = !black && parts.filter((p) => p.path).length < 2
+  $('changePartBtn').hidden = !!black
+  $('blackLabel').hidden = !black
+  if (black && document.activeElement !== $('blackLasts')) $('blackLasts').value = Number(lengthOf(parts[now]).toFixed(2))
   $('earlierBtn').disabled = now === 0
   $('laterPartBtn').disabled = now === parts.length - 1
   ;[...$('strip').children].forEach((b, i) => {
@@ -364,6 +394,7 @@ function showPlace() {
   const b = $('strip').children[now]
   if (b && b !== seen) b.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   seen = b
+  playTops()
 }
 
 // ---- The buttons ----
@@ -381,22 +412,29 @@ $('earlierBtn').addEventListener('click', () => movePart(-1))
 $('laterPartBtn').addEventListener('click', () => movePart(1))
 $('changePartBtn').addEventListener('click', changePart)
 $('addPartBtn').addEventListener('click', () => addToMovie())
+$('blackLasts').addEventListener('change', () => {
+  const lasts = Number(plainNumber($('blackLasts').value))
+  if (lasts >= 0.1 && lasts <= 3600) return setBlackLength(lasts)
+  $('blackLasts').value = Number(lengthOf(movie.parts[movie.now]).toFixed(2))
+  sayMovie('Type how many seconds, such as 5.')
+})
 $('undoBtn').addEventListener('click', () => back('undo', 'redo'))
 $('redoBtn').addEventListener('click', () => back('redo', 'undo'))
 addEventListener('keydown', (e) => {
-  if (!movie || $('movie').hidden || !e.ctrlKey) return
+  // In a text, the keys undo typing.
+  if (!movie || $('movie').hidden || !e.ctrlKey || e.target.matches('textarea, input[type=text]')) return
   if (e.code === 'KeyZ') back(...(e.shiftKey ? ['redo', 'undo'] : ['undo', 'redo']))
   else if (e.code === 'KeyY') back('redo', 'undo')
   else return
   e.preventDefault()
 })
 $('movieSaveBtn').addEventListener('click', () => {
-  const { parts, wanted: now, own, looks, row } = movie
-  if (isVideo(now.format) && !parts.some((p) => looks[p.path].video)) return sayMovie('None of these files has video. Choose an audio format.')
-  if (!isVideo(now.format) && parts.some((p) => !looks[p.path].sound)) return sayMovie('One of these files has no sound.')
+  const { parts, tops, size, wanted: now, own, row } = movie
+  if (isVideo(now.format) && !parts.some((p) => lookOf(p).video)) return sayMovie('None of these files has video. Choose an audio format.')
+  if (!isVideo(now.format) && parts.some((p) => !lookOf(p).sound)) return sayMovie('One of these files has no sound.')
   closeMovie()
-  if (!row) return addJob(parts[0].path, { movie: parts, wanted: now, format: own })
-  Object.assign(row, { movie: parts, wanted: now })
+  if (!row) return addJob(parts.find((p) => p.path).path, { movie: parts, tops, size, wanted: now, format: own })
+  Object.assign(row, { movie: parts, tops, size, wanted: now })
   setState(row, 'waiting')
   row.row.scrollIntoView({ block: 'nearest' })
   work()

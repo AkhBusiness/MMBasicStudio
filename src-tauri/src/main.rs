@@ -2,7 +2,7 @@
 
 mod convert;
 
-use convert::{Converter, Details, Failure, Fix, Line, Mix, Part, Piece, Progress, Wanted, Way, Words};
+use convert::{Converter, Details, Failure, Fix, Line, Mix, Part, Piece, Progress, Top, Wanted, Way, Words};
 use pmm_common::{settings::Settings, store::Store};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -55,6 +55,12 @@ fn choose_sound(window: tauri::WebviewWindow) -> Option<PathBuf> {
 }
 
 #[tauri::command(async)]
+fn choose_picture(window: tauri::WebviewWindow) -> Option<PathBuf> {
+    let dialog = window.app_handle().dialog().file().set_parent(&window);
+    dialog.add_filter("PNG, JPG, WebP, BMP", &["png", "jpg", "jpeg", "webp", "bmp"]).blocking_pick_file()?.into_path().ok()
+}
+
+#[tauri::command(async)]
 fn choose_subtitles(window: tauri::WebviewWindow) -> Option<PathBuf> {
     let dialog = window.app_handle().dialog().file().set_parent(&window);
     dialog.add_filter("SRT, ASS, SSA, VTT", &["srt", "ass", "ssa", "vtt"]).blocking_pick_file()?.into_path().ok()
@@ -103,9 +109,9 @@ fn merge(files: Vec<PathBuf>, wanted: Wanted, app: AppHandle, shared: State<Shar
 }
 
 #[tauri::command(async)]
-fn movie(parts: Vec<Piece>, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
+fn movie(parts: Vec<Piece>, tops: Vec<Top>, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
     let folder = save_folder(&app, &shared);
-    keep(shared.converter.movie(&parts, &wanted, &folder, tell(&app))?, &shared)
+    keep(shared.converter.movie(&parts, &tops, &wanted, &folder, tell(&app))?, &shared)
 }
 
 fn tell(app: &AppHandle) -> impl FnMut(Progress) + '_ {
@@ -128,6 +134,14 @@ fn details(file: PathBuf, app: AppHandle, shared: State<Shared>) -> Result<Detai
     // If this fails, the page shows still pictures instead.
     let _ = app.asset_protocol_scope().allow_file(&file);
     Ok(details)
+}
+
+/// The size of a picture to put on a movie. It also lets the page show it.
+#[tauri::command(async)]
+fn picture(file: PathBuf, app: AppHandle, shared: State<Shared>) -> Result<(f64, f64), Failure> {
+    let size = shared.converter.picture(&file)?;
+    app.asset_protocol_scope().allow_file(&file).map_err(|_| Failure::new("This picture cannot be used."))?;
+    Ok(size)
 }
 
 #[tauri::command(async)]
@@ -261,7 +275,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            choose_files, choose_sound, choose_subtitles, convert, cut, edit, sound, subtitle, lines, merge, movie, details, still, cancel, folder, choose_folder, open_folder, show_file, settings, set_setting,
+            choose_files, choose_sound, choose_picture, picture, choose_subtitles, convert, cut, edit, sound, subtitle, lines, merge, movie, details, still, cancel, folder, choose_folder, open_folder, show_file, settings, set_setting,
             save_list, load_list, notify, open_release
         ])
         .on_window_event(|window, event| {

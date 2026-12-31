@@ -15,6 +15,7 @@ There is no public release yet. What is planned is in the [roadmap](ROADMAP.md).
 - **Cut** a part out of a video or audio file: play it, mark the start and the end, save
 - **Merge** several files into one, in the order you choose, even when they are of different kinds
 - **Make a movie** from parts of several videos: split them, put one inside another, change the order, watch the result and save it once
+- **On top** of a movie: put a small video or a logo in a corner, write text, and add title screens
 - **Edit** the picture: rotate, flip and crop it, or change the speed
 - **Sound**: change the volume, make loudness even, remove the sound, replace it or add music
 - **Subtitles**: add a subtitle file to a video, burn it into the picture, or save the subtitles inside a video as a file

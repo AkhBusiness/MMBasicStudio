@@ -275,9 +275,11 @@
     <button id="redoBtn" type="button" data-t>Redo</button>
   </div>
   <div id="movieScreen">
-    <video id="movieA" preload="auto"></video>
-    <video id="movieB" preload="auto" hidden></video>
-    <img id="movieStill" alt="" hidden>
+    <div id="movieFrame">
+      <video id="movieA" preload="auto"></video>
+      <video id="movieB" preload="auto" hidden></video>
+      <img id="movieStill" alt="" hidden>
+    </div>
   </div>
   <p id="movieNote" class="muted" hidden></p>
   <div class="line" dir="ltr">
@@ -289,16 +291,47 @@
       <button id="moviePlayBtn" type="button" data-t>Play</button>
       <button id="splitBtn" type="button" data-t>Split here</button>
       <button id="addPartBtn" type="button" data-t>Add a video here</button>
+      <button id="addTitleBtn" type="button" data-t>Add a title screen</button>
     </div>
     <span id="movieNow" class="muted" dir="ltr"></span>
   </div>
+  <div id="topPanel" hidden>
+    <p id="topName" class="name" dir="auto"></p>
+    <textarea id="topText" rows="2" dir="auto" data-t-aria="Text"></textarea>
+    <div class="row">
+      <label><span data-t>Place</span> <select id="topPlace"><option value="" disabled hidden data-t>Moved by hand</option><option value="nw" data-t>Top left</option><option value="n" data-t>Top</option><option value="ne" data-t>Top right</option><option value="w" data-t>Left</option><option value="c" data-t>Middle</option><option value="e" data-t>Right</option><option value="sw" data-t>Bottom left</option><option value="s" data-t>Bottom</option><option value="se" data-t>Bottom right</option></select></label>
+      <label><span data-t>Size</span> <input id="topSize" type="range" step="1"></label>
+      <label id="topColorLabel"><span data-t>Color</span> <input id="topColor" type="color"></label>
+      <label id="topSoundLabel"><input id="topSound" type="checkbox"> <span data-t>With its sound</span></label>
+    </div>
+    <div class="row">
+      <label id="topWholeLabel"><input id="topWhole" type="checkbox"> <span data-t>The whole movie</span></label>
+      <span class="row"><label for="topFrom" data-t>From</label><input id="topFrom" type="text" dir="ltr" autocomplete="off"><button id="topFromBtn" type="button" data-t>Start here</button></span>
+      <span id="topUntil" class="row"><label for="topTo" data-t>Until</label><input id="topTo" type="text" dir="ltr" autocomplete="off"><button id="topToBtn" type="button" data-t>End here</button></span>
+      <button id="topPartBtn" type="button" data-t>Choose the part</button>
+    </div>
+    <div class="row">
+      <button id="topDoneBtn" type="button" class="primary" data-t>Done</button>
+      <button id="topDropBtn" type="button" data-t>Remove</button>
+      <span class="muted" data-t>Drag it on the picture to move it.</span>
+    </div>
+  </div>
+  <div id="movieRest">
   <div id="strip" dir="ltr" role="group" data-t-aria="Parts of the movie"></div>
   <div id="partTools" class="row">
     <span class="muted" data-t>This part:</span>
     <button id="changePartBtn" type="button" data-t>Start and end</button>
+    <label id="blackLabel" hidden><span data-t>Seconds</span> <input id="blackLasts" type="text" dir="ltr" inputmode="decimal" autocomplete="off"></label>
     <button id="earlierBtn" type="button" data-t>Move earlier</button>
     <button id="laterPartBtn" type="button" data-t>Move later</button>
     <button id="dropPartBtn" type="button" data-t>Leave out</button>
+  </div>
+  <div id="topRow" class="row">
+    <span class="muted" data-t>Put on top:</span>
+    <button id="addTextBtn" type="button" data-t>Text</button>
+    <button id="addPictureBtn" type="button" data-t>Logo or picture</button>
+    <button id="addSmallBtn" type="button" data-t>Small video</button>
+    <div id="topChips"></div>
   </div>
   <div class="row">
     <button id="movieSaveBtn" type="button" class="primary" data-t>Save the movie</button>
@@ -306,6 +339,7 @@
       <p id="movieLength" class="muted"></p>
       <p id="movieFormat" class="muted"></p>
     </div>
+  </div>
   </div>
   <p id="movieMessage" class="error" role="status" hidden></p>
 </main>
@@ -367,5 +401,6 @@
 <script src="subtitles.js"></script>
 <script src="merge.js"></script>
 <script src="movie.js"></script>
+<script src="tops.js"></script>
 </body>
 </html>

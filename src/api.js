@@ -9,6 +9,8 @@ const call = (name, args) => invoke(name, args).then(
 window.api = {
   chooseFiles: () => call('choose_files'),
   chooseSound: () => call('choose_sound'),
+  choosePicture: () => call('choose_picture'),
+  picture: (file) => call('picture', { file }),
   chooseSubtitles: () => call('choose_subtitles'),
   convert: (file, wanted) => call('convert', { file, wanted }),
   cut: (file, part) => call('cut', { file, part }),
@@ -17,7 +19,7 @@ window.api = {
   subtitle: (file, words, way, wanted) => call('subtitle', { file, words, way, wanted }),
   lines: (file, words) => call('lines', { file, words }),
   merge: (files, wanted) => call('merge', { files, wanted }),
-  movie: (parts, wanted) => call('movie', { parts, wanted }),
+  movie: (parts, tops, wanted) => call('movie', { parts, tops, wanted }),
   details: (file) => call('details', { file }),
   still: (file, at) => call('still', { file, at }),
   playable: (file) => window.__TAURI__.core.convertFileSrc(file),
