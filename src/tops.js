@@ -1,10 +1,11 @@
-// What lies on top of a movie: texts, logos and small videos. The movie keeps them in `movie.tops`:
+// What lies on top of a movie: texts, logos and small videos. Added sounds are kept with them, see songs.js. The movie keeps them in `movie.tops`:
 // { id, kind, from, to, whole, size, place or x and y } with { text, color }, { path, shape } or
 // { path, shape, start, sound }. Times are in the movie, and x and y are the middle, as parts of its size.
 const TOPS = {
   text: { min: 3, max: 40, size: 8, place: 's' },
   picture: { min: 5, max: 100, size: 18, place: 'ne' },
-  video: { min: 10, max: 100, size: 30, place: 'se' }
+  video: { min: 10, max: 100, size: 30, place: 'se' },
+  sound: {}
 }
 
 // The movie gets the picture size that is shown for the longest time. The app itself decides the same way.
@@ -95,7 +96,7 @@ function boxOfTop(top, size, laid) {
 async function readyTops(file) {
   const total = lasting(file.movie), out = []
   if (!file.size) return out
-  for (const top of file.tops ?? []) {
+  for (const top of (file.tops ?? []).filter((x) => !isSong(x))) {
     const [from, to] = timeOfTop(top, total)
     if (!(to - from > 0.01) || (top.kind === 'text' && !top.text.trim())) continue
     const laid = top.kind === 'text' ? layText(top, file.size) : null
@@ -119,7 +120,8 @@ const sourceOf = (part) => part.path ?? part.black
 function followParts(tops, old, parts) {
   const total = lasting(parts)
   return tops.flatMap((top) => {
-    if (top.whole) return top
+    // A sound goes on playing where it is.
+    if (top.whole || (isSong(top) && top.from < total - 0.1)) return top
     let part, begin = 0, moment, best = null
     for (const p of old) {
       if (top.from < begin + lengthOf(p) - 0.001) {
@@ -300,7 +302,7 @@ function dragTop(e, id, el) {
 // Shows everything that changes with the tops, the parts or the language.
 function showTops() {
   if (!movie) return
-  const { tops, size } = movie
+  const { size } = movie, tops = movie.tops.filter((top) => !isSong(top))
   if (!chosenTop()) movie.top = null
   $('movieFrame').style.setProperty('--ratio', size ? size[0] / size[1] : 16 / 9)
   for (const [id, view] of topViews) {
@@ -323,6 +325,7 @@ function showTops() {
     view.el.style.zIndex = tops.indexOf(top) + 1
     if (!view.el.isConnected) $('movieFrame').append(view.el)
   }
+  readyPlayers()
   buildLanes()
   showTopPanel()
   $('undoBtn').disabled = !movie.undo.length
@@ -333,6 +336,7 @@ function showTops() {
 // Shows, plays and hides them at the right time.
 function playTops() {
   const { at, tops } = movie, total = lasting(movie.parts)
+  playSongs()
   for (const top of tops) {
     const view = topViews.get(top.id)
     if (!view) continue
@@ -366,10 +370,13 @@ function showTopPanel() {
   const { min, max } = TOPS[top.kind], [from, to] = timeOfTop(top, lasting(movie.parts))
   setIcon($('topIcon'), TOP_ICONS[top.kind])
   $('topName').textContent = $('topName').title = top.kind === 'text' ? t('Text') : nameOfTop(top)
+  $('topWhere').hidden = isSong(top)
+  $('songPanel').hidden = !isSong(top)
+  if (isSong(top)) showSong(top)
   $('topText').hidden = $('topColors').hidden = top.kind !== 'text'
   $('topSoundLabel').hidden = top.kind !== 'video' || !movie.looks[top.path].sound
   $('topWholeLabel').hidden = $('topUntil').hidden = top.kind === 'video'
-  $('topPartBtn').hidden = top.kind !== 'video'
+  $('topPartBtn').hidden = !isTimed(top)
   if (top.kind === 'text') {
     if ($('topText').value !== top.text) $('topText').value = top.text
     $('topColor').value = top.color
@@ -407,15 +414,15 @@ $('topWhole').addEventListener('change', () => {
   if (!$('topWhole').checked && (movie.at < top.from || movie.at >= top.to)) goTo(top.from)
 })
 
-// Moving the start of a video moves all of it. A text or a picture keeps its end where it can.
+// Moving the start of a video or a sound moves all of it. A text or a picture keeps its end where it can.
 function timeTop(which, at) {
   const top = chosenTop(), total = lasting(movie.parts), [from, to] = timeOfTop(top, total)
   if (which === 'from') {
     if (at > total - 0.1) return sayMovie('The movie ends before this.')
-    editTop({ from: at, to: top.kind === 'video' || at >= to - 0.05 ? at + top.to - top.from : to })
+    editTop({ from: at, to: isTimed(top) || at >= to - 0.05 ? at + top.to - top.from : to })
   } else {
     if (at < from + 0.05) return sayMovie('The end must be after the start.')
-    editTop({ to: Math.min(at, total) })
+    editTop({ to: Math.min(at, total, isSong(top) ? from + lookOfTop(top).duration - top.start : total) })
   }
 }
 $('topFromBtn').addEventListener('click', () => timeTop('from', movie.at))
@@ -438,7 +445,7 @@ for (const [id, which] of [['topFrom', 'from'], ['topTo', 'to']]) {
 $('topPartBtn').addEventListener('click', () => {
   stop()
   const top = chosenTop()
-  showCutScreen(movie.looks[top.path], {
+  showCutScreen(lookOfTop(top), {
     start: top.start, end: top.start + top.to - top.from, save: 'Done',
     done: ({ start, end }) => {
       editTop({ start, to: top.from + end - start })

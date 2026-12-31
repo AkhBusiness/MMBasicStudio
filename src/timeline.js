@@ -34,17 +34,21 @@ function buildParts() {
   showPictures()
 }
 
-const TOP_ICONS = { text: 'typography', picture: 'photo', video: 'picture-in-picture' }
+const TOP_ICONS = { text: 'typography', picture: 'photo', video: 'picture-in-picture', sound: 'music' }
 function buildLanes() {
-  $('lanes').replaceChildren(...(movie.size ? movie.tops : []).map((top) => {
+  const bars = (movie.size ? movie.tops : movie.tops.filter(isSong)).map((top) => {
     const b = makeBar('bar', top.kind === 'video' ? numberOf(top.path) : TOP_ICONS[top.kind], nameOfTop(top))
     b.dataset.id = top.id
-    b.style.setProperty('--ident', top.kind === 'video' ? colorOf(top.path) : '#2f3a37')
+    b.style.setProperty('--ident', top.kind === 'video' ? colorOf(top.path) : isSong(top) ? '#6b3fa0' : '#2f3a37')
+    b.classList.toggle('song', isSong(top))
     b.ariaPressed = String(top.id === movie.top)
     b.ariaLabel = nameOfTop(top)
     b.addEventListener('click', (e) => { if (!e.detail) openTop(top) })
     return b
-  }))
+  })
+  // Sounds have their lines under the videos.
+  $('lanes').replaceChildren(...bars.filter((b) => !b.matches('.song')))
+  $('songs').replaceChildren(...bars.filter((b) => b.matches('.song')))
   layTimeline()
 }
 
@@ -63,17 +67,20 @@ function layTimeline(keepScale) {
   parts.forEach((part, i) => {
     if ($('strip').children[i]) put($('strip').children[i], begin, (begin += lengthOf(part)))
   })
-  // Things that are seen at the same time get lines of their own.
-  const lanes = []
-  for (const b of $('lanes').children) {
-    const top = movie.tops.find((x) => x.id === Number(b.dataset.id)), [from, to] = timeOfTop(top, total)
-    let n = lanes.findIndex((lane) => lane.every(([a, z]) => to <= a + 0.001 || from >= z - 0.001))
-    if (n < 0) n = lanes.push([]) - 1
-    lanes[n].push([from, to])
-    put(b, from, to)
-    b.style.top = `${n * 28}px`
+  // Things that are seen or heard at the same time get lines of their own.
+  for (const box of [$('lanes'), $('songs')]) {
+    const lanes = []
+    for (const b of box.children) {
+      const top = movie.tops.find((x) => x.id === Number(b.dataset.id)), [from, to] = timeOfTop(top, total)
+      let n = lanes.findIndex((lane) => lane.every(([a, z]) => to <= a + 0.001 || from >= z - 0.001))
+      if (n < 0) n = lanes.push([]) - 1
+      lanes[n].push([from, to])
+      put(b, from, to)
+      b.style.top = `${n * 28}px`
+    }
+    box.style.height = `${lanes.length * 28}px`
   }
-  $('lanes').style.height = `${lanes.length * 28}px`
+  $('dropMark').style.top = `${$('strip').offsetTop}px`
   drawRuler(total)
   $('zoomOutBtn').disabled = zoom <= 1
   $('zoomInBtn').disabled = pixels() >= 150
@@ -141,7 +148,7 @@ function scrub(e) {
   dragOn(e, e.currentTarget, (_, m) => goTo(timeAt(m)), () => {})
 }
 $('ruler').addEventListener('pointerdown', scrub)
-$('lanes').addEventListener('pointerdown', scrub)
+for (const id of ['lanes', 'songs']) $(id).addEventListener('pointerdown', scrub)
 
 $('strip').addEventListener('pointerdown', (e) => {
   const el = e.target.closest('.part')
@@ -207,8 +214,8 @@ function cutPartByHand(e, el, i, edge) {
   })
 }
 
-// What lies on top can be moved and pulled freely. It holds on to the borders of parts and to the place shown.
-$('lanes').addEventListener('pointerdown', (e) => {
+// What lies on top and sounds can be moved and pulled freely. They hold on to the borders of parts and to the place shown.
+for (const id of ['lanes', 'songs']) $(id).addEventListener('pointerdown', (e) => {
   const el = e.target.closest('.bar')
   if (e.button || !el) return
   stop()
@@ -218,19 +225,19 @@ $('lanes').addEventListener('pointerdown', (e) => {
   if (top.whole && !edge) return
   const places = [0, total, movie.at, ...movie.parts.map((_, i) => beginOf(i))]
   const near = (at) => places.find((p) => Math.abs(p - at) * pixels() < 7) ?? at
-  dragOn(e, $('lanes'), (seconds) => {
+  dragOn(e, $(id), (seconds) => {
     let next
     if (!edge) {
       const begin = hundredth(Math.min(Math.max(near(from + seconds), 0), total - 0.1))
       next = { from: begin, to: begin + top.to - top.from }
     } else if (edge === 'end') {
-      const most = top.kind === 'video' ? from + movie.looks[top.path].duration - top.start : total
+      const most = isTimed(top) ? from + lookOfTop(top).duration - top.start : total
       next = { from, to: hundredth(Math.min(Math.max(near(to + seconds), from + 0.1), most, total)) }
     } else {
-      const least = top.kind === 'video' ? Math.max(0, from - top.start) : 0
+      const least = isTimed(top) ? Math.max(0, from - top.start) : 0
       const begin = hundredth(Math.min(Math.max(near(from + seconds), least), to - 0.1))
       next = { from: begin, to: top.whole ? total : top.to }
-      if (top.kind === 'video') next.start = top.start + begin - from
+      if (isTimed(top)) next.start = top.start + begin - from
     }
     editTop({ ...next, whole: false }, step)
   }, stepDone)

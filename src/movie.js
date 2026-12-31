@@ -1,6 +1,6 @@
 // The movie screen: parts of several videos in one row, played as one, and saved once.
 // The buttons work on the part that is shown, so there is nothing to select first.
-let movie = null // { looks: { path: details }, parts: [{ path or black, start, end }], tops, top, size, now, at, wanted, own, row, undo, redo, step }
+let movie = null // { looks and songs: { path: details }, parts: [{ path or black, start, end }], tops, top, size, now, at, wanted, own, row, undo, redo, step }
 
 const lengthOf = (part) => part.end - part.start
 const lasting = (parts) => parts.reduce((sum, p) => sum + lengthOf(p), 0)
@@ -43,10 +43,12 @@ async function openMovie(parts, row, tops = []) {
     const r = await window.api.picture(path)
     if (r.error) return say(r.error)
   }
+  const songs = {}
+  for (const { path } of tops.filter(isSong)) if (!(songs[path] ??= await lookAt(path))) return
   parts = parts.map((p) => ({ ...p, start: p.start ?? 0, end: p.end ?? looks[p.path].duration }))
   // A finished movie stays as it is. Changing it makes another one.
   zoom = 1
-  movie = { looks, parts, tops, scale: 0, top: null, size: sizeOfMovie(parts, looks), now: 0, at: 0, wanted: now, own: row?.format, row: row && canStart(row) ? row : null, undo: [], redo: [] }
+  movie = { looks, songs, parts, tops, scale: 0, top: null, size: sizeOfMovie(parts, looks), now: 0, at: 0, wanted: now, own: row?.format, row: row && canStart(row) ? row : null, undo: [], redo: [] }
   $('home').hidden = true
   $('movie').hidden = false
   sayMovie('')
@@ -70,6 +72,7 @@ function closeMovie() {
     if (inner.tagName === 'VIDEO') inner.removeAttribute('src')
   }
   topViews.clear()
+  dropPlayers()
   seen = null
   $('movie').hidden = true
   $('home').hidden = false
@@ -432,7 +435,9 @@ addEventListener('keydown', (e) => {
 $('movieSaveBtn').addEventListener('click', () => {
   const { parts, tops, size, wanted: now, own, row } = movie
   if (isVideo(now.format) && !parts.some((p) => lookOf(p).video)) return sayMovie('None of these files has video. Choose an audio format.')
-  if (!isVideo(now.format) && parts.some((p) => !lookOf(p).sound)) return sayMovie('One of these files has no sound.')
+  const songs = tops.some(isSong)
+  if (songs && isGif(now.format)) return sayMovie('A GIF has no sound. Choose another format.')
+  if (!songs && !isVideo(now.format) && parts.some((p) => !lookOf(p).sound)) return sayMovie('One of these files has no sound.')
   closeMovie()
   if (!row) return addJob(parts.find((p) => p.path).path, { movie: parts, tops, size, wanted: now, format: own })
   Object.assign(row, { movie: parts, tops, size, wanted: now })

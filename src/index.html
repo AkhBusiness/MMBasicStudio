@@ -240,6 +240,7 @@
     <button id="addPictureBtn" type="button" data-icon="photo-plus" data-name="Logo or picture"></button>
     <button id="addSmallBtn" type="button" data-icon="picture-in-picture" data-name="Small video"></button>
     <button id="addTitleBtn" type="button" data-icon="square-letter-t" data-name="Add a title screen"></button>
+    <button id="addSongBtn" type="button" data-icon="music" data-name="Add a sound"></button>
     <hr>
     <button id="zoomOutBtn" type="button" data-icon="zoom-out" data-name="Zoom out"></button>
     <button id="zoomInBtn" type="button" data-icon="zoom-in" data-name="Zoom in"></button>
@@ -275,6 +276,12 @@
               <label id="topWholeLabel"><input id="topWhole" type="checkbox"> <span data-t>The whole movie</span></label>
             </div>
           </div>
+          <div id="songPanel">
+            <label><span data-t>Volume</span> <input id="songVolume" type="range" min="0" max="200" step="5"> <output id="songPercent" dir="ltr"></output></label>
+            <label><span data-t>Fade in</span> <input id="songIn" type="range" min="0" max="10" step="0.5"> <output id="songInTime"></output></label>
+            <label><span data-t>Fade out</span> <input id="songOut" type="range" min="0" max="10" step="0.5"> <output id="songOutTime"></output></label>
+            <p id="songNote" class="muted" data-t>This file cannot be played here, but it can be saved.</p>
+          </div>
           <div class="row"><label for="topFrom" data-t>From</label><input id="topFrom" type="text" dir="ltr" autocomplete="off"><button id="topFromBtn" type="button" data-icon="arrow-bar-to-left" data-name="Start here"></button></div>
           <div id="topUntil" class="row"><label for="topTo" data-t>Until</label><input id="topTo" type="text" dir="ltr" autocomplete="off"><button id="topToBtn" type="button" data-icon="arrow-bar-to-right" data-name="End here"></button></div>
           <div class="row" dir="ltr"><button id="topPartBtn" type="button" data-icon="clock-play" data-name="Choose the part"></button></div>
@@ -303,6 +310,7 @@
       <div id="ruler"></div>
       <div id="lanes" role="group" data-t-aria="On top of the movie"></div>
       <div id="strip" role="group" data-t-aria="Parts of the movie"></div>
+      <div id="songs" role="group" data-t-aria="Sounds in the movie"></div>
       <div id="dropMark" hidden></div>
       <div id="playhead"></div>
     </div>
@@ -358,6 +366,7 @@
 <script src="merge.js"></script>
 <script src="movie.js"></script>
 <script src="tops.js"></script>
+<script src="songs.js"></script>
 <script src="timeline.js"></script>
 <script src="look.js"></script>
 </body>

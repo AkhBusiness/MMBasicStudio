@@ -16,6 +16,7 @@ There is no public release yet. What is planned is in the [roadmap](ROADMAP.md).
 - **Merge** several files into one, in the order you choose, even when they are of different kinds
 - **Make a movie** from parts of several videos: split them, put one inside another, change the order, watch the result and save it once
 - **On top** of a movie: put a small video or a logo in a corner, write text, and add title screens
+- **Sounds** in a movie: add music and other sounds, choose when each one starts and ends and how loud it is, and let it fade in and out
 - Every video has its own number, color and picture, so that you always see which one is which. On the **timeline**, drag a part to move it, or drag its edges to make it shorter.
 - Hide what you don't need with the **View** menu
 - **Edit** the picture: rotate, flip and crop it, or change the speed

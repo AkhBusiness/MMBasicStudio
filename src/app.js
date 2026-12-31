@@ -319,7 +319,7 @@ async function work() {
     setState(file, 'active')
     // The save folder may have been deleted or unplugged. The app then uses Videos, so show that.
     showFolder(await window.api.folder())
-    const r = file.stop ? { cancelled: true } : await (file.movie ? window.api.movie(file.movie, await readyTops(file), file.wanted) : file.part ? window.api.cut(file.path, file.part) : file.merge ? window.api.merge(file.merge, file.wanted) : file.fix ? window.api.edit(file.path, file.fix, file.wanted) : file.mix ? window.api.sound(file.path, file.mix, file.wanted) : file.words ? window.api.subtitle(file.path, file.words, file.way, file.wanted) : window.api.convert(file.path, file.wanted))
+    const r = file.stop ? { cancelled: true } : await (file.movie ? window.api.movie(file.movie, await readyTops(file), readySongs(file), file.wanted) : file.part ? window.api.cut(file.path, file.part) : file.merge ? window.api.merge(file.merge, file.wanted) : file.fix ? window.api.edit(file.path, file.fix, file.wanted) : file.mix ? window.api.sound(file.path, file.mix, file.wanted) : file.words ? window.api.subtitle(file.path, file.words, file.way, file.wanted) : window.api.convert(file.path, file.wanted))
     file.stop = false
     if (r.cancelled) setState(file, 'cancelled')
     else if (r.error) {
@@ -388,7 +388,11 @@ $('addBtn').addEventListener('click', addFiles)
 $('drop').addEventListener('click', addFiles)
 window.api.onDrag((over) => document.body.classList.toggle('over', over), (paths) => {
   if (!$('home').hidden) add(paths)
-  else if (!$('movie').hidden) (/\.(png|jpe?g|webp|bmp)$/i.test(paths[0]) ? addPicture : addToMovie)(paths[0])
+  else if (!$('movie').hidden) {
+    // Sounds play along with a picture. A movie without any picture is made of them.
+    const isSoundFile = movie.size && /\.(mp3|m4a|wav|flac|aac|ogg|opus|wma|aiff?|ac3|amr|mka|m4b|dts)$/i.test(paths[0])
+    ;(isSoundFile ? addSong : /\.(png|jpe?g|webp|bmp)$/i.test(paths[0]) ? addPicture : addToMovie)(paths[0])
+  }
 })
 
 // ---- The bottom bar and the choices that are kept ----

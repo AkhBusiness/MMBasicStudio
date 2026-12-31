@@ -2,7 +2,7 @@
 
 mod convert;
 
-use convert::{Converter, Details, Failure, Fix, Line, Mix, Part, Piece, Progress, Top, Wanted, Way, Words};
+use convert::{Converter, Details, Failure, Fix, Line, Mix, Part, Piece, Progress, Song, Top, Wanted, Way, Words};
 use pmm_common::{settings::Settings, store::Store};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -109,9 +109,9 @@ fn merge(files: Vec<PathBuf>, wanted: Wanted, app: AppHandle, shared: State<Shar
 }
 
 #[tauri::command(async)]
-fn movie(parts: Vec<Piece>, tops: Vec<Top>, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
+fn movie(parts: Vec<Piece>, tops: Vec<Top>, songs: Vec<Song>, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
     let folder = save_folder(&app, &shared);
-    keep(shared.converter.movie(&parts, &tops, &wanted, &folder, tell(&app))?, &shared)
+    keep(shared.converter.movie(&parts, &tops, &songs, &wanted, &folder, tell(&app))?, &shared)
 }
 
 fn tell(app: &AppHandle) -> impl FnMut(Progress) + '_ {

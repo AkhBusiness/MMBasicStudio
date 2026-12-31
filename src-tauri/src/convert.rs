@@ -322,6 +322,23 @@ pub struct Top {
     pub sound: bool,
 }
 
+/// A sound that is added to a movie.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Song {
+    pub path: PathBuf,
+    /// When it is heard in the movie, in seconds.
+    pub from: f64,
+    pub to: f64,
+    /// Where in its file it begins.
+    pub start: f64,
+    /// 1 is as loud as it is.
+    pub volume: f64,
+    /// How many seconds it takes to get loud at the start, and quiet at the end.
+    pub fade_in: f64,
+    pub fade_out: f64,
+}
+
 /// A part of the picture, from 0 to 1.
 #[derive(Deserialize, Clone, Copy, Debug)]
 pub struct Crop {
@@ -1066,16 +1083,26 @@ fn join(all: &[Media], with_video: bool, skips: &[f64]) -> (Media, String) {
     (Media { duration: all.iter().map(|m| m.duration).sum(), start: 0.0, bitrate: 0.0, streams, fix: Fix::default(), sound_filter: None, burn: None, more_words: false }, graph)
 }
 
-/// Adds filters that lay each of `tops` over the movie that `graph` makes. Their files come after the
-/// first `files`, and each has how much to leave out at its start when it is a video.
-fn put_on_top(movie: &mut Media, graph: String, files: usize, tops: &[(&Top, Media, Option<f64>)]) -> Result<String, Failure> {
+/// Adds filters that lay each of `tops` over the movie that `graph` makes, and play each of `songs`
+/// along with it. Their files come after the first `files`, in this order. Each has how much to leave
+/// out at its start, except pictures.
+fn put_on_top(movie: &mut Media, graph: String, files: usize, tops: &[(&Top, Media, Option<f64>)], songs: &[(&Song, Media, f64)]) -> Result<String, Failure> {
     let (wide, high) = movie.video().map_or((0.0, 0.0), Stream::seen);
     let lasts = movie.duration;
     let heard = movie.sound().map(|a| (a.sample_rate, if a.channels >= 6 { "5.1" } else { "stereo" }));
-    let (hz, layout) = heard.unwrap_or((48_000, "stereo"));
+    let (own, layout) = heard.unwrap_or((48_000, "stereo"));
+    // Old recordings with few samples would make the music dull.
+    let hz = if songs.is_empty() { own } else { own.max(44_100) };
     // The movie so far gets other names, because [v] and [a] are what comes out in the end.
     let joined = graph.rfind("concat=").map_or(0, |at| at);
-    let mut out = graph[..joined].to_owned() + &graph[joined..].replace("[v]", "[m0]").replace("[a]", "[s]");
+    let mut out = graph[..joined].to_owned() + &graph[joined..].replace("[a]", "[s]");
+    if !tops.is_empty() {
+        out = out[..joined].to_owned() + &out[joined..].replace("[v]", "[m0]");
+    }
+    if movie.streams.is_empty() {
+        // Only silent parts, for a file that is only sound: there was nothing to join.
+        out.clear();
+    }
     let mut sounds = vec![];
     for (i, (top, look, skip)) in tops.iter().enumerate() {
         let n = files + i;
@@ -1097,6 +1124,22 @@ fn put_on_top(movie: &mut Media, graph: String, files: usize, tops: &[(&Top, Med
             sounds.push(format!("[s{i}]"));
         }
     }
+    for (i, (song, look, skip)) in songs.iter().enumerate() {
+        let Some(a) = look.sound() else { return Err(Failure::new("The added file has no sound.")) };
+        let (from, lasts) = (song.from, song.to.min(lasts) - song.from);
+        let mut fades = String::new();
+        if song.fade_in > 0.0 {
+            fades += &format!("afade=t=in:d={:.3},", song.fade_in);
+        }
+        if song.fade_out > 0.0 {
+            fades += &format!("afade=t=out:st={:.3}:d={:.3},", (lasts - song.fade_out).max(0.0), song.fade_out);
+        }
+        out += &format!(
+            ";[{}:{}]{}atrim=start={skip:.4}:duration={lasts:.4},asetpts=PTS-{skip:.4}/TB,aresample={hz}:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts={layout},volume={:.3},{fades}adelay={:.0}:all=1[g{i}]",
+            files + tops.len() + i, a.index, widen(a), song.volume, from * 1000.0
+        );
+        sounds.push(format!("[g{i}]"));
+    }
     if sounds.is_empty() {
         if heard.is_some() {
             out += ";[s]anull[a]";
@@ -1107,8 +1150,13 @@ fn put_on_top(movie: &mut Media, graph: String, files: usize, tops: &[(&Top, Med
         out += &format!(";anullsrc=r={hz}:cl=stereo,atrim=duration={lasts:.3},aformat=sample_fmts=fltp[s]");
         movie.streams.push(Stream { index: MADE_SOUND, kind: "audio".into(), channels: 2, sample_rate: hz, ..Stream::default() });
     }
-    out += &format!(";[s]{}amix=inputs={}:duration=first:normalize=0,{LIMITER}[a]", sounds.concat(), sounds.len() + 1);
-    Ok(out)
+    if hz != own {
+        out += &format!(";[s]aresample={hz}[s0]");
+        movie.streams.iter_mut().filter(|s| s.kind == "audio").for_each(|s| s.sample_rate = hz);
+    }
+    let own = if hz != own { "[s0]" } else { "[s]" };
+    out += &format!(";{own}{}amix=inputs={}:duration=first:normalize=0,{LIMITER}[a]", sounds.concat(), sounds.len() + 1);
+    Ok(out.trim_start_matches(';').to_owned())
 }
 
 /// Whether the files are so alike that they can be joined as they are.
@@ -1539,13 +1587,19 @@ impl Converter {
         size.ok_or_else(|| Failure::new("This picture cannot be used."))
     }
 
-    /// Makes one video out of parts of several files, in this order, with `tops` over it.
-    pub fn movie(&self, pieces: &[Piece], tops: &[Top], wanted: &Wanted, folder: &Path, on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
+    /// Makes one video out of parts of several files, in this order, with `tops` over it
+    /// and `songs` along with it.
+    pub fn movie(&self, pieces: &[Piece], tops: &[Top], songs: &[Song], wanted: &Wanted, folder: &Path, on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
         let video = wanted.format.is_video();
         let mut known: HashMap<&Path, Media> = HashMap::new();
         let (mut all, mut skips, mut input) = (vec![], vec![], Vec::<OsString>::new());
-        // A black part has nothing to hear.
-        for Piece { path, part } in pieces.iter().filter(|p| video || p.path.is_some()) {
+        // Written this way round so that NaN is refused too.
+        let sane = |s: &Song| s.from >= 0.0 && s.to > s.from && s.start >= 0.0 && (0.0..=10.0).contains(&s.volume) && s.fade_in >= 0.0 && s.fade_out >= 0.0;
+        if !songs.iter().all(sane) {
+            return Err(Failure::new("These changes cannot be made to this file."));
+        }
+        // A black part has nothing to hear, unless another sound plays there.
+        for Piece { path, part } in pieces.iter().filter(|p| video || p.path.is_some() || !songs.is_empty()) {
             let start = part.start.max(0.0);
             let Some(path) = path else {
                 let lasts = part.end - start;
@@ -1576,13 +1630,14 @@ impl Converter {
         if video && !all.iter().any(Media::has_video) {
             return Err(Failure::new("None of these files has video. Choose an audio format."));
         }
-        if !video && all.iter().any(|m| m.sound().is_none()) {
+        if !video && songs.is_empty() && all.iter().any(|m| m.sound().is_none()) {
             return Err(Failure::new("One of these files has no sound."));
         }
         let (mut media, mut graph) = join(&all, video, &skips);
         // Kept until the movie is made.
         let mut pictures = vec![];
-        if video && !tops.is_empty() {
+        let tops = if video { tops } else { &[] };
+        if !tops.is_empty() || !songs.is_empty() {
             let mut made = vec![];
             for top in tops {
                 let file = match &top.path {
@@ -1609,7 +1664,15 @@ impl Converter {
                 };
                 made.push((top, look, skip));
             }
-            graph = put_on_top(&mut media, graph, all.len(), &made)?;
+            let mut heard = vec![];
+            // What would begin after the end of the movie is never heard.
+            for song in songs.iter().filter(|s| s.from < media.duration - 0.01) {
+                let look = self.look(&song.path)?;
+                let (read, skip) = self.enter(&song.path, &look, false, song.start, song.start + song.to - song.from)?;
+                input.extend(read);
+                heard.push((song, look, skip));
+            }
+            graph = put_on_top(&mut media, graph, all.len(), &made, &heard)?;
         }
         // Windows does not start a program with a longer command than about 32,000 letters.
         if input.iter().map(|a| a.len() + 3).sum::<usize>() > 30_000 {
@@ -2290,7 +2353,7 @@ mod tests {
                 // Video 2 covers the first one from 3 to 5.
                 let pieces = [piece(one, 0.0, 3.0), piece(&two, 2.0, 4.0), piece(one, 5.0, 8.0)];
                 let mut last = None;
-                let file = c.movie(&pieces, &[], &ask(format), &place.out(), |p| last = p.percent).unwrap_or_else(|e| panic!("{format:?}: {}", e.error));
+                let file = c.movie(&pieces, &[], &[], &ask(format), &place.out(), |p| last = p.percent).unwrap_or_else(|e| panic!("{format:?}: {}", e.error));
                 let made = c.look(&file).unwrap();
                 assert!((made.duration - 8.0).abs() < 0.15 && last.unwrap() > 90.0, "{format:?} lasts {}", made.duration);
                 assert_eq!((made.streams[0].width, made.streams[0].height, made.streams.len()), (640.0, 360.0, 2));
@@ -2308,20 +2371,20 @@ mod tests {
         }
         // Pushed later instead, with a size limit.
         let pieces = [piece(&one, 0.0, 3.0), piece(&two, 2.0, 4.0), piece(&one, 3.0, 8.0)];
-        let file = c.movie(&pieces, &[], &Wanted { fit: Some(0.3), ..ask(Mp4) }, &place.out(), |_| {}).unwrap();
+        let file = c.movie(&pieces, &[], &[], &Wanted { fit: Some(0.3), ..ask(Mp4) }, &place.out(), |_| {}).unwrap();
         assert!(bytes(&file) <= 300_000 && (c.look(&file).unwrap().duration - 10.0).abs() < 0.15);
         assert!(is(colour(&file, 5.5), RED) && is(colour(&file, 6.5), BLUE));
         assert!(file.file_stem().unwrap().to_string_lossy().starts_with("it's one movie"));
         // Many short parts stay in step: every second one is blue.
         let pieces: Vec<_> = (0..150).map(|i| if i % 2 == 0 { piece(&one, 1.0, 1.5) } else { piece(&one, 6.0, 6.5) }).collect();
-        let file = c.movie(&pieces, &[], &ask(Mp4), &place.out(), |_| {}).unwrap();
+        let file = c.movie(&pieces, &[], &[], &ask(Mp4), &place.out(), |_| {}).unwrap();
         for (at, wanted) in [(0.25, RED), (0.75, BLUE), (10.25, RED), (74.25, RED), (74.75, BLUE)] {
             assert!(is(colour(&file, at), wanted), "at {at}: {:?}", colour(&file, at));
         }
         // Only sound.
-        let file = c.movie(&[piece(&one, 1.0, 3.0), piece(&ts, 5.0, 6.0)], &[], &ask(Mp3), &place.out(), |_| {}).unwrap();
+        let file = c.movie(&[piece(&one, 1.0, 3.0), piece(&ts, 5.0, 6.0)], &[], &[], &ask(Mp3), &place.out(), |_| {}).unwrap();
         assert!((c.look(&file).unwrap().duration - 3.0).abs() < 0.1);
-        let error = |pieces: &[Piece], format| c.movie(pieces, &[], &ask(format), &place.out(), |_| {}).unwrap_err().error;
+        let error = |pieces: &[Piece], format| c.movie(pieces, &[], &[], &ask(format), &place.out(), |_| {}).unwrap_err().error;
         assert_eq!(error(&[piece(&one, 3.0, 3.0)], Mp4), "The end must be after the start.");
         assert_eq!(error(&[], Mp4), "The movie has no parts.");
         assert_eq!(error(&[piece(&two, 0.0, 1.0)], Mp3), "One of these files has no sound.");
@@ -2352,7 +2415,7 @@ mod tests {
         // The middle of the logo's left and right half, of the small video, and of the text.
         let seen = |file: &Path, at: f64| [32, 96, 544, 288].map(|x| colour_at(file, at, &format!("crop=2:2:{x}:230")));
         for format in [Mp4, Webm, Mkv, Hevc] {
-            let file = c.movie(&pieces, &tops, &ask(format), &place.out(), |_| {}).unwrap_or_else(|e| panic!("{format:?}: {}", e.error));
+            let file = c.movie(&pieces, &tops, &[], &ask(format), &place.out(), |_| {}).unwrap_or_else(|e| panic!("{format:?}: {}", e.error));
             let made = c.look(&file).unwrap();
             assert!((made.duration - 10.0).abs() < 0.15 && made.streams.len() == 2, "{format:?} lasts {}", made.duration);
             for (at, wanted) in [
@@ -2368,17 +2431,74 @@ mod tests {
         }
         // Without its sound, nothing is heard at all.
         let quiet = [tops[0].clone(), Top { sound: false, ..tops[1].clone() }];
-        assert_eq!(c.look(&c.movie(&pieces, &quiet, &ask(Mp4), &place.out(), |_| {}).unwrap()).unwrap().streams.len(), 1);
-        let gif = c.movie(&pieces, &tops, &ask(Gif), &place.out(), |_| {}).unwrap();
+        assert_eq!(c.look(&c.movie(&pieces, &quiet, &[], &ask(Mp4), &place.out(), |_| {}).unwrap()).unwrap().streams.len(), 1);
+        let gif = c.movie(&pieces, &tops, &[], &ask(Gif), &place.out(), |_| {}).unwrap();
         assert!(is(seen(&gif, 7.0)[2], LIME));
         // Smaller, in a movie that has its own sound.
         let own = [piece(Some(&small), 0.0, 5.0), piece(None, 0.0, 2.0)];
         let over = [Top { start: Some(3.0), sound: true, ..top(Some(&small), 5.2, 7.0, 0.0) }];
-        let file = c.movie(&own, &over, &Wanted { height: Some(160.0), ..ask(Mp4) }, &place.out(), |_| {}).unwrap();
+        let file = c.movie(&own, &over, &[], &Wanted { height: Some(160.0), ..ask(Mp4) }, &place.out(), |_| {}).unwrap();
         assert!(loudness(&file, 1.0) > -40.0 && loudness(&file, 6.0) > -40.0);
         // For sound alone, the black part and what is on top are left out.
-        let file = c.movie(&own, &tops, &ask(Mp3), &place.out(), |_| {}).unwrap();
+        let file = c.movie(&own, &tops, &[], &ask(Mp3), &place.out(), |_| {}).unwrap();
         assert!((c.look(&file).unwrap().duration - 5.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn plays_sounds_along_with_a_movie() {
+        let place = Place::new("songs");
+        let c = Converter::new(tools());
+        // The film's own sound is 440 Hz. Few samples, as in an old recording.
+        let film = place.make("film.mp4", "-f lavfi -i color=red:s=320x240:r=30:d=10 -f lavfi -i sine=f=440:d=10:r=16000 -c:v libopenh264 -c:a aac");
+        let mute = place.make("mute.mp4", "-f lavfi -i color=red:s=320x240:r=30:d=10 -c:v libopenh264");
+        // 3000 Hz, and 2000 Hz only from second 4.
+        let high = place.make("it's عال.mp3", "-f lavfi -i sine=f=3000:d=20 -f lavfi -i color=red:s=200x200:r=1:d=1 -map 0 -map 1 -c:v mjpeg -disposition:v attached_pic");
+        let late = place.make("late.m4a", "-f lavfi -i anullsrc=r=44100:cl=mono:d=4 -f lavfi -i sine=f=2000:d=6 -filter_complex [0][1]concat=n=2:v=0:a=1 -c:a aac");
+        let piece = |path: Option<&Path>, start: f64, end: f64| Piece { path: path.map(Into::into), part: Part { start, end } };
+        let song = |path: &Path, from: f64, to: f64, start: f64| Song { path: path.into(), from, to, start, volume: 1.0, fade_in: 0.0, fade_out: 0.0 };
+        let near = |a: f64, b: f64| (a - b).abs() < 1.5;
+        let (own, up) = (tone(&film, 1.0, 440), tone(&high, 1.0, 3000));
+        // 10 seconds of film with 2 black ones in the middle.
+        let pieces = [piece(Some(&film), 0.0, 5.0), piece(None, 0.0, 2.0), piece(Some(&film), 5.0, 8.0)];
+        let silent = [piece(Some(&mute), 0.0, 5.0), piece(None, 0.0, 2.0), piece(Some(&mute), 5.0, 8.0)];
+        // Both at once from 6 to 8. The second is half as loud and begins at second 4 of its file.
+        let songs = [song(&high, 2.0, 8.0, 3.0), Song { volume: 0.5, ..song(&late, 6.0, 9.0, 4.0) }];
+        let low = tone(&late, 5.0, 2000) - 6.0;
+        for format in [Mp4, Webm, Mkv, Avi, Mp3, Wav, Flac, Opus] {
+            for (pieces, heard) in [(&pieces, true), (&silent, false)] {
+                let file = c.movie(pieces, &[], &songs, &ask(format), &place.out(), |_| {}).unwrap_or_else(|e| panic!("{format:?} {heard}: {}", e.error));
+                let made = c.look(&file).unwrap();
+                assert!((made.duration - 10.0).abs() < 0.2, "{format:?} lasts {}", made.duration);
+                assert_eq!(made.streams.len(), if format.is_video() { 2 } else { 1 });
+                assert!(made.sound().unwrap().sample_rate >= 44_100);
+                for (at, hz, wanted) in [
+                    (1.0, 440, heard.then_some(own)), (5.6, 440, None), (8.0, 440, heard.then_some(own)),
+                    (1.0, 3000, None), (2.1, 3000, Some(up)), (7.1, 3000, Some(up)), (8.1, 3000, None),
+                    (5.1, 2000, None), (6.1, 2000, Some(low)), (8.1, 2000, Some(low)), (9.1, 2000, None),
+                ] {
+                    let found = tone(&file, at, hz);
+                    assert!(wanted.map_or(found < -45.0, |w| near(found, w)), "{format:?} {heard}, {hz} Hz at {at}: {found} instead of {wanted:?}");
+                }
+            }
+        }
+        // It gets loud in 4 seconds and quiet in 4, at the end of the movie and not of its file.
+        let fading = [Song { fade_in: 4.0, fade_out: 4.0, ..song(&high, 0.0, 20.0, 0.0) }];
+        let file = c.movie(&silent, &[], &fading, &ask(Mp4), &place.out(), |_| {}).unwrap();
+        for (at, less) in [(0.6, 12.0), (1.6, 6.0), (4.6, 0.0), (7.6, 6.0), (8.6, 12.0)] {
+            assert!((tone(&file, at, 3000) - up + less).abs() < 2.0, "at {at}: {} from {up}", tone(&file, at, 3000));
+        }
+        // Together with a small video that is heard too.
+        let small = [Top { path: Some(late.clone()), png: vec![], from: 0.0, to: 3.0, left: 0.0, top: 0.0, width: 0.3, height: 0.3, start: Some(4.0), sound: true }];
+        assert_eq!(c.movie(&pieces, &small, &songs, &ask(Mp4), &place.out(), |_| {}).unwrap_err().error, "This picture cannot be used.");
+        let small = [Top { path: Some(film.clone()), start: Some(0.0), from: 5.0, to: 7.0, ..small[0].clone() }];
+        let file = c.movie(&silent, &small, &songs, &ask(Mp4), &place.out(), |_| {}).unwrap();
+        assert!(near(tone(&file, 5.6, 440), own) && near(tone(&file, 5.6, 3000), up) && tone(&file, 1.0, 440) < -45.0);
+        // A GIF has no sound, but it can be made. What begins after the end is left out.
+        assert_eq!(c.look(&c.movie(&pieces, &[], &songs, &ask(Gif), &place.out(), |_| {}).unwrap()).unwrap().streams.len(), 1);
+        assert!(c.movie(&pieces, &[], &[song(&high, 30.0, 40.0, 0.0)], &ask(Mp4), &place.out(), |_| {}).is_ok());
+        let error = |song| c.movie(&pieces, &[], &[song], &ask(Mp4), &place.out(), |_| {}).unwrap_err().error;
+        assert_eq!(error(song(&mute, 0.0, 5.0, 0.0)), "The added file has no sound.");
+        assert_eq!(error(song(&high, 5.0, 5.0, 0.0)), "These changes cannot be made to this file.");
     }
 
     #[test]
