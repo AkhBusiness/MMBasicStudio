@@ -27,6 +27,11 @@ function buildParts() {
     const b = makeBar('part', part.black ? 'square-letter-t' : numberOf(part.path), title)
     b.style.setProperty('--ident', part.black ? '#000' : colorOf(part.path))
     b.ariaLabel = `${title}, ${clock(lengthOf(part))}`
+    for (const [icon, on] of [['transition-right', part.fade], ['snowflake', isFrozen(part)], ['player-track-prev', part.reverse]]) {
+      const sign = document.createElement('span')
+      setIcon(sign, icon)
+      if (on) b.querySelector('.head').lastChild.before(sign)
+    }
     // With the mouse, the place that is clicked counts.
     b.addEventListener('click', (e) => { if (!e.detail) goTo(beginOf([...$('strip').children].indexOf(b))) })
     return b
@@ -194,22 +199,27 @@ function movePartByHand(e, el, i) {
 // Pulling on an edge makes a part shorter, or longer as far as its video goes.
 function cutPartByHand(e, el, i, edge) {
   const { parts } = movie, part = parts[i], begin = beginOf(i), look = lookOf(part)
-  let { start, end } = part
-  const most = part.black ? start + 3600 : look.duration
+  // How much of its file there is before and after it, as it plays.
+  const [less, more] = part.reverse ? [look.duration - part.end, part.start] : [part.start, isCounted(part) ? 3600 : look.duration - part.end]
+  let { start, end } = part, head = 0
   dragOn(e, $('strip'), (seconds) => {
-    if (edge === 'start') start = hundredth(Math.min(Math.max(part.start + seconds, 0), part.end - 0.1))
-    else end = hundredth(Math.min(Math.max(part.end + seconds, part.start + 0.1), most))
-    put(el, begin + start - part.start, begin + end - part.start)
-    let after = begin + end - part.start
+    const lasts = lengthOf(part)
+    head = edge === 'start' ? hundredth(Math.min(Math.max(seconds, isCounted(part) ? 0 : -less), lasts - 0.1)) : 0
+    const tail = edge === 'end' ? hundredth(Math.min(Math.max(seconds, 0.1 - lasts), more)) : 0
+    start = part.start + (part.reverse ? -tail : head)
+    end = part.end + (part.reverse ? -head : tail)
+    put(el, begin + head, begin + lasts + tail)
+    let after = begin + lasts + tail
     parts.slice(i + 1).forEach((next, k) => put($('strip').children[i + 1 + k], after, (after += lengthOf(next))))
-    $('partTimes').textContent = timesOf({ start, end })
-    if (look.plays) screens[front].currentTime = edge === 'start' ? start : end - 0.03
+    if (!isCounted(part)) $('partTimes').textContent = timesOf({ start, end })
+    const now = { ...part, start, end }
+    if (look.plays) screens[front].currentTime = seekTo(now, edge === 'start' ? 0 : end - start - 0.03)
   }, (done) => {
     if (!done || (start === part.start && end === part.end)) {
       layTimeline()
       return goTo(movie.at)
     }
-    if (part.black) return setBlackLength(end - start)
+    if (isCounted(part)) return setBlackLength(end - start)
     changeMovie(parts.map((p, k) => (k === i ? { ...p, start, end } : p)), edge === 'start' ? begin : begin + end - start - 0.05)
   })
 }

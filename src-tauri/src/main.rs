@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod convert;
+mod steady;
 
 use convert::{Converter, Details, Failure, Fix, Line, Mix, Part, Piece, Progress, Song, Top, Wanted, Way, Words};
 use pmm_common::{settings::Settings, store::Store};

@@ -257,12 +257,27 @@
         <div id="partPanel">
           <div class="which" dir="ltr"><span id="partFace"></span><span id="partName" class="name" dir="auto"></span></div>
           <p id="partTimes" class="time" dir="ltr"></p>
-          <label id="blackLabel" hidden><span data-t>Seconds</span> <input id="blackLasts" type="text" dir="ltr" inputmode="decimal" autocomplete="off"></label>
+          <label id="blackLabel" class="short" hidden><span data-t>Seconds</span> <input id="blackLasts" type="text" dir="ltr" inputmode="decimal" autocomplete="off"></label>
           <div class="row" dir="ltr">
             <button id="changePartBtn" type="button" data-icon="clock-play" data-name="Choose the start and the end"></button>
             <button id="earlierBtn" type="button" data-icon="arrow-move-left" data-name="Move earlier"></button>
             <button id="laterPartBtn" type="button" data-icon="arrow-move-right" data-name="Move later"></button>
+            <button id="freezeBtn" type="button" data-icon="snowflake" data-name="Freeze the picture here"></button>
           </div>
+          <div class="row" dir="ltr">
+            <button id="reverseBtn" type="button" data-icon="player-track-prev" data-name="Play backwards"></button>
+            <button id="steadyBtn" type="button" data-icon="hand-stop" data-name="Less shaking"></button>
+            <button id="cleanBtn" type="button" data-icon="sparkles" data-name="Less picture noise"></button>
+            <button id="resetBtn" type="button" data-icon="restore" data-name="Original colors"></button>
+          </div>
+          <p id="partNote" class="muted" hidden></p>
+          <div id="partColors">
+            <label data-icon="sun" data-name="Brightness"><input id="partBright" type="range" min="-100" max="100" step="5" data-t-aria="Brightness"> <output id="partBrightValue"></output></label>
+            <label data-icon="contrast" data-name="Contrast"><input id="partContrast" type="range" min="-100" max="100" step="5" data-t-aria="Contrast"> <output id="partContrastValue"></output></label>
+            <label data-icon="palette" data-name="Color"><input id="partColor" type="range" min="-100" max="100" step="5" data-t-aria="Color"> <output id="partColorValue"></output></label>
+          </div>
+          <label data-icon="transition-right" data-name="How it begins"><select id="partFade" data-t-aria="How it begins"><option value="" data-t>No fade</option><option value="mix" data-t>Fade from the part before</option><option value="black" data-t>Fade through black</option></select></label>
+          <label id="fadeLabel" hidden><span data-t>Seconds</span> <input id="fadeLasts" type="range" min="0.5" max="4" step="0.5"> <output id="fadeTime"></output></label>
         </div>
         <div id="topPanel" hidden>
           <div class="which" dir="ltr"><button id="topDoneBtn" type="button" data-icon="check" data-name="Done"></button><span id="topIcon" data-icon="typography"></span><span id="topName" class="name" dir="auto"></span></div>
@@ -367,6 +382,7 @@
 <script src="movie.js"></script>
 <script src="tops.js"></script>
 <script src="songs.js"></script>
+<script src="parts.js"></script>
 <script src="timeline.js"></script>
 <script src="look.js"></script>
 </body>

@@ -114,7 +114,10 @@ async function readyTops(file) {
 
 // ---- Staying with the parts below ----
 
-const sourceOf = (part) => part.path ?? part.black
+const sourceOf = (part) => (isFrozen(part) ? `still ${part.id}` : part.path ?? part.black)
+// Which moment of its own that is, and how long after its start a moment comes.
+const markOf = (part, into) => (part.reverse ? part.end - into : part.start + into)
+const intoOf = (part, moment) => (part.reverse ? part.end - moment : moment - part.start)
 
 // When the row of parts changes, what lies on a part goes where that moment of the part goes.
 function followParts(tops, old, parts) {
@@ -126,15 +129,15 @@ function followParts(tops, old, parts) {
     for (const p of old) {
       if (top.from < begin + lengthOf(p) - 0.001) {
         part = p
-        moment = p.start + top.from - begin
+        moment = markOf(p, top.from - begin)
         break
       }
       begin += lengthOf(p)
     }
     begin = 0
     for (const p of part ? parts : []) {
-      const at = begin + moment - p.start
-      if (sourceOf(p) === sourceOf(part) && moment > p.start - 0.02 && moment < p.end - 0.001 && (best === null || Math.abs(at - top.from) < Math.abs(best - top.from))) best = Math.max(at, begin)
+      const into = intoOf(p, moment), at = begin + into
+      if (sourceOf(p) === sourceOf(part) && into > -0.02 && into < lengthOf(p) - 0.001 && (best === null || Math.abs(at - top.from) < Math.abs(best - top.from))) best = Math.max(at, begin)
       begin += lengthOf(p)
     }
     // The words of a title screen go away with it.
@@ -148,7 +151,7 @@ function followParts(tops, old, parts) {
 
 // ---- Adding and changing ----
 
-const newId = () => Math.max(0, ...movie.tops.map((top) => top.id), ...movie.parts.map((p) => p.black ?? 0)) + 1
+const newId = () => Math.max(0, ...movie.tops.map((top) => top.id), ...movie.parts.map((p) => p.black ?? p.id ?? 0)) + 1
 const chosenTop = () => movie?.tops.find((top) => top.id === movie.top)
 
 // Puts one more on top, from the place that is shown.

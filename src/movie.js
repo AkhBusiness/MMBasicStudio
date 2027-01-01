@@ -18,7 +18,12 @@ function partsBetween(parts, from, to) {
     const length = lengthOf(part)
     const start = Math.max(from - begin, 0), end = Math.min(to - begin, length)
     if (start <= 0 && end >= length) out.push(part)
-    else if (end - start > 0.03) out.push({ ...part, start: part.start + start, end: part.start + end })
+    else if (end - start > 0.03) {
+      const piece = part.reverse ? { ...part, start: part.end - end, end: part.end - start } : { ...part, start: part.start + start, end: part.start + end }
+      // Only the beginning fades.
+      if (start > 0) delete piece.fade
+      out.push(piece)
+    }
     begin += length
   }
   return out
@@ -200,12 +205,12 @@ function cue(el, part, at) {
 }
 function prepareNext() {
   const next = movie.parts[movie.now + 1]
-  if (next && lookOf(next).plays && !goesOn(next)) cue(screens[1 - front], next, next.start)
+  if (next && lookOf(next).plays && !goesOn(next)) cue(screens[1 - front], next, seekTo(next, 0))
 }
 // Whether this part only goes on where the one before it ended.
 function goesOn(next) {
   const part = movie.parts[movie.now]
-  return next.path === part.path && Math.abs(next.start - part.end) < 0.02
+  return runs(part) && runs(next) && !mixes(next) && next.path === part.path && Math.abs(next.start - part.end) < 0.02
 }
 
 function goTo(at) {
@@ -215,7 +220,10 @@ function goTo(at) {
   while (i < movie.parts.length - 1 && begin + lengthOf(movie.parts[i]) <= movie.at + 0.001) begin += lengthOf(movie.parts[i++])
   movie.now = i
   const part = movie.parts[i]
-  if (lookOf(part).plays) cue(screens[front], part, Math.min(part.start + movie.at - begin, part.end - 0.01))
+  if (lookOf(part).plays) cue(screens[front], part, seekTo(part, Math.min(movie.at - begin, lengthOf(part) - 0.01)))
+  const old = fadingOut()
+  // What it comes up over goes on below it, as far as its file goes.
+  if (old && lookOf(old).plays) cue(screens[1 - front], old, seekTo(old, lengthOf(old) + (runs(old) ? movie.at - begin : 0)))
   if (playing) runPlayers()
   showPicture()
   showPlace()
@@ -225,10 +233,14 @@ function runPlayers() {
   const part = movie.parts[movie.now]
   playing = true
   ticked = performance.now()
-  screens[1 - front].pause()
-  if (lookOf(part).plays) screens[front].play().catch(() => {})
-  else screens[front].pause()
-  prepareNext()
+  const old = fadingOut()
+  for (const [el, on] of [[screens[1 - front], old && runs(old)], [screens[front], runs(part)]]) {
+    if (on) el.play().catch(() => {})
+    else el.pause()
+  }
+  // Until then, the other player is still needed.
+  movie.fading = !!old
+  if (!old) prepareNext()
 }
 function play() {
   if (movie.at >= lasting(movie.parts) - 0.05) goTo(0)
@@ -246,14 +258,18 @@ function tick() {
   if (!playing || !movie) return
   const part = movie.parts[movie.now], el = screens[front], time = performance.now()
   let into
-  if (!lookOf(part).plays) into = movie.at - beginOf(movie.now) + (time - ticked) / 1000
+  if (!runs(part)) into = movie.at - beginOf(movie.now) + (time - ticked) / 1000
   else if (el.seeking) into = movie.at - beginOf(movie.now)
   else into = el.ended ? Infinity : el.currentTime - part.start
   ticked = time
   if (into >= lengthOf(part) - 0.005) nextPart()
   else {
     movie.at = beginOf(movie.now) + Math.max(into, 0)
-    if (!lookOf(part).plays) showPicture()
+    if (part.reverse && lookOf(part).plays && !el.seeking) el.currentTime = seekTo(part, into)
+    if (movie.fading && !fadingOut()) {
+      runPlayers()
+      showPicture()
+    } else if (!lookOf(part).plays) showPicture()
     showPlace()
   }
   requestAnimationFrame(tick)
@@ -267,9 +283,9 @@ function nextPart() {
   const same = goesOn(next) && !screens[front].ended
   movie.now++
   movie.at = beginOf(movie.now)
-  if (!same && lookOf(next).plays) {
+  if (!same) {
     front = 1 - front
-    if (screens[front].part !== next) cue(screens[front], next, next.start)
+    if (lookOf(next).plays && screens[front].part !== next) cue(screens[front], next, seekTo(next, 0))
   }
   if (same) prepareNext()
   else runPlayers()
@@ -293,9 +309,13 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && mov
 
 // Shows the player of this part, or a still picture for videos that the page cannot play.
 let making = false
+let made = '' // which one the still picture is
 async function showPicture() {
-  const part = movie.parts[movie.now], look = lookOf(part)
-  screens.forEach((el, i) => { el.hidden = !(look.plays && look.video && i === front) })
+  const part = movie.parts[movie.now], look = lookOf(part), old = fadingOut()
+  screens.forEach((el, i) => {
+    const its = i === front ? look : old && lookOf(old)
+    el.hidden = !(its && its.plays && its.video)
+  })
   $('movieStill').hidden = look.plays || !look.video
   if ($('movieStill').hidden || making) return
   making = true
@@ -303,13 +323,14 @@ async function showPicture() {
   while (movie) {
     const now = movie.parts[movie.now]
     if (lookOf(now).plays || !lookOf(now).video) break
-    const at = Math.min(now.start + movie.at - beginOf(movie.now), lookOf(now).duration - 0.2)
+    const at = Math.min(momentOf(now, movie.at - beginOf(movie.now)), lookOf(now).duration - 0.2)
     const key = `${now.path} ${at.toFixed(2)}`
-    if (done === key) break
+    if (done === key || made === key) break
     done = key
     const r = await window.api.still(now.path, Math.max(at, 0))
     if (!r.error) {
       const old = $('movieStill').src
+      made = key
       $('movieStill').src = URL.createObjectURL(new Blob([r.value], { type: 'image/jpeg' }))
       if (old) URL.revokeObjectURL(old)
     }
@@ -321,7 +342,7 @@ async function showPicture() {
 
 // The first picture of every part, by file and place.
 const pictures = new Map()
-const pictureKey = (part) => `${part.path} ${part.start.toFixed(2)}`
+const pictureKey = (part) => `${part.path} ${momentOf(part, 0).toFixed(2)}`
 let drawing = false
 async function drawPictures() {
   if (drawing) return
@@ -330,7 +351,7 @@ async function drawPictures() {
   while (movie && (part = movie.parts.find((p) => lookOf(p).video && !pictures.has(pictureKey(p))))) {
     const key = pictureKey(part), { path } = part
     pictures.set(key, null)
-    const r = await window.api.still(path, Math.min(part.start, Math.max(0, lookOf(part).duration - 0.2)))
+    const r = await window.api.still(path, Math.min(momentOf(part, 0), Math.max(0, lookOf(part).duration - 0.2)))
     if (r.error || !movie) continue
     pictures.set(key, URL.createObjectURL(new Blob([r.value], { type: 'image/jpeg' })))
     showPictures()
@@ -363,6 +384,7 @@ function showMedia() {
 function showMovie() {
   if (!movie) return
   const { parts, looks, wanted: now } = movie
+  shownPart = null
   buildParts()
   showMedia()
   const all = Object.keys(looks).filter((path) => [...parts, ...movie.tops].some((p) => p.path === path)).map((path) => looks[path])
@@ -384,9 +406,9 @@ function showPlace() {
   $('movieSeek').ariaValueText = exactClock(at)
   $('movieNow').textContent = `${exactClock(at)} / ${exactClock(lasting(parts))}`
   $('dropPartBtn').disabled = movie.top === null && !part.black && parts.filter((p) => p.path).length < 2
-  $('changePartBtn').hidden = !!part.black
-  $('blackLabel').hidden = !part.black
-  if (part.black && document.activeElement !== $('blackLasts')) $('blackLasts').value = Number(lengthOf(part).toFixed(2))
+  showPart()
+  showLight()
+  if (isCounted(part) && document.activeElement !== $('blackLasts')) $('blackLasts').value = Number(lengthOf(part).toFixed(2))
   $('earlierBtn').disabled = now === 0
   $('laterPartBtn').disabled = now === parts.length - 1
   ;[...$('strip').children].forEach((b, i) => { b.ariaPressed = String(i === now && movie.top === null) })
@@ -397,7 +419,6 @@ function showPlace() {
     $('partFace').replaceChildren(...(part.black ? [] : [makeFace(part.path)]))
     $('partName').textContent = $('partName').title = part.black ? t('Title screen') : fileName(part.path)
   }
-  $('partTimes').textContent = part.black ? '' : timesOf(part)
   layPlayhead()
   playTops()
 }
@@ -437,7 +458,7 @@ $('movieSaveBtn').addEventListener('click', () => {
   if (isVideo(now.format) && !parts.some((p) => lookOf(p).video)) return sayMovie('None of these files has video. Choose an audio format.')
   const songs = tops.some(isSong)
   if (songs && isGif(now.format)) return sayMovie('A GIF has no sound. Choose another format.')
-  if (!songs && !isVideo(now.format) && parts.some((p) => !lookOf(p).sound)) return sayMovie('One of these files has no sound.')
+  if (!songs && !isVideo(now.format) && parts.some((p) => !isFrozen(p) && !lookOf(p).sound)) return sayMovie('One of these files has no sound.')
   closeMovie()
   if (!row) return addJob(parts.find((p) => p.path).path, { movie: parts, tops, size, wanted: now, format: own })
   Object.assign(row, { movie: parts, tops, size, wanted: now })

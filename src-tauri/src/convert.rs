@@ -1,4 +1,5 @@
 //! Everything that talks to FFmpeg.
+use crate::steady::{self, Grey, Move};
 use pmm_common::process::{Job, JobError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -6,10 +7,11 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     fs,
+    io::Write,
     path::{Path, PathBuf},
-    sync::{atomic::{AtomicU32, Ordering}, Mutex},
+    sync::{atomic::{AtomicBool, AtomicU32, Ordering}, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// What the page shows when something does not work.
@@ -171,6 +173,8 @@ struct Stream {
     channels: u64,
     bits: u64,
     transfer: String,
+    /// What its colours mean, as ffmpeg calls it: matrix, primaries and transfer.
+    meaning: [String; 3],
     cover: bool,
     /// How wide one dot is compared to its height. Not 1 in some old videos.
     dot: f64,
@@ -260,6 +264,7 @@ fn parse(json: &str) -> Media {
             channels: number(&s["channels"]) as u64,
             bits: number(&s["bits_per_raw_sample"]).max(number(&s["bits_per_sample"])) as u64,
             transfer: text(&s["color_transfer"]),
+            meaning: ["color_space", "color_primaries", "color_transfer"].map(|k| text(&s[k])),
             cover: number(&s["disposition"]["attached_pic"]) == 1.0,
         }
     });
@@ -287,18 +292,84 @@ pub struct Wanted {
 }
 
 /// The part of a file to save, in seconds.
-#[derive(Deserialize, Clone, Copy, Debug)]
+#[derive(Deserialize, Clone, Copy, Debug, Default)]
 pub struct Part {
     pub start: f64,
     pub end: f64,
 }
 
 /// A part of a movie: from where to where in which file. Without a file, the screen is black.
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
 pub struct Piece {
     pub path: Option<PathBuf>,
     #[serde(flatten)]
     pub part: Part,
+    /// Plays backwards.
+    pub reverse: bool,
+    /// Shows only the picture at this moment of the file, as long as the part lasts.
+    pub still: Option<f64>,
+    /// Takes the shaking or the noise out of the picture.
+    pub steady: bool,
+    pub clean: bool,
+    /// From -100 to 100. 0 changes nothing.
+    pub bright: f64,
+    pub contrast: f64,
+    pub color: f64,
+    pub fade: Option<Fade>,
+}
+
+/// How a part begins.
+#[derive(Deserialize, Clone, Copy, Debug)]
+pub struct Fade {
+    /// Through black, instead of one picture going over into the other.
+    pub black: bool,
+    pub lasts: f64,
+}
+
+impl Piece {
+    /// Filters for noise and colours, each with a comma after it. The page shows the colours with the
+    /// same numbers, one after the other: what gets too bright or too dark in between is cut off.
+    fn filters(&self, v: &Stream) -> String {
+        let mut out = String::new();
+        if self.clean {
+            out += "scale=out_range=tv,format=yuv420p,fftdnoiz=sigma=18:overlap=0.5,";
+        }
+        if self.bright == 0.0 && self.contrast == 0.0 && self.color == 0.0 {
+            return out;
+        }
+        let (bright, contrast, color) = (1.0 + self.bright / 150.0, 1.0 + self.contrast / 150.0, 1.0 + self.color / 100.0);
+        let one = format!("'clip((clip(val*{bright:.4},0,255)-127.5)*{contrast:.4}+127.5,0,255)'");
+        // How much of red, green and blue each of them gets.
+        let light = [0.213, 0.715, 0.072];
+        let mix: Vec<String> = (0..9).map(|i| {
+            let (to, from) = (i / 3, i % 3);
+            let share = light[from] * (1.0 - color) + if to == from { color } else { 0.0 };
+            format!("{}{}={share:.4}", ["r", "g", "b"][to], ["r", "g", "b"][from])
+        }).collect();
+        // Back with the meaning it came with. Players take large videos that do not say theirs as bt709.
+        let said = if colours(v).is_empty() { v.meaning[0].as_str() } else { "bt709" };
+        let matrix = match said {
+            "bt709" | "fcc" | "smpte240m" => said,
+            "bt2020nc" | "bt2020c" => "bt2020",
+            "bt470bg" | "smpte170m" => "bt601",
+            _ if v.height >= 720.0 => "bt709",
+            _ => "bt601",
+        };
+        let said = if said.is_empty() { "unknown" } else { said };
+        out + &format!("scale=in_color_matrix={matrix},format=gbrp,lutrgb=r={one}:g={one}:b={one},colorchannelmixer={},scale=out_color_matrix={matrix}:out_range=tv,format=yuv420p,setparams=colorspace={said}:range=tv,", mix.join(":"))
+    }
+}
+
+/// What `join` does to a part besides putting it in its place.
+#[derive(Default)]
+struct Touch {
+    /// Filters for the picture as it is in the file, and once it has its size, each with a comma after it.
+    first: String,
+    then: String,
+    fade: Option<Fade>,
+    /// How much longer its file goes on, for going over into the next part.
+    tail: f64,
 }
 
 /// Something on top of a movie: a small video, a picture, or a text that the page made a picture of.
@@ -1026,7 +1097,8 @@ fn widen(a: &Stream) -> &'static str {
 /// has another shape. Files without a picture or a sound get black or silence.
 /// For a movie, `skips` says how much to leave out at the start of each. The picture size that is
 /// seen for the longest time then counts, so that a short clip does not change the whole movie.
-fn join(all: &[Media], with_video: bool, skips: &[f64]) -> (Media, String) {
+/// `touches` says what else to do to each of its parts.
+fn join(all: &[Media], with_video: bool, skips: &[f64], touches: &[Touch]) -> (Media, String) {
     let pixels = |s: &Stream| s.seen().0 * s.seen().1;
     let videos: Vec<_> = all.iter().filter_map(Media::video).filter(|_| with_video).collect();
     let sounds: Vec<_> = all.iter().filter_map(Media::sound).collect();
@@ -1043,31 +1115,72 @@ fn join(all: &[Media], with_video: bool, skips: &[f64]) -> (Media, String) {
     let hz = if hz > 0 && sounds.iter().all(|a| a.sample_rate == hz) { hz } else { 48_000 };
     let (channels, layout) = if !sounds.is_empty() && sounds.iter().all(|a| a.channels >= 6) { (6, "5.1") } else { (2, "stereo") };
 
+    let (v, a) = (usize::from(largest.is_some()), usize::from(!sounds.is_empty()));
     let mut graph = String::new();
-    let mut order = String::new();
+    // Parts that follow each other without going over into one another, and how long each of these groups is.
+    let mut groups: Vec<(String, usize, f64)> = vec![];
+    let fades = |i: usize| touches.get(i).and_then(|t| t.fade);
     for (i, m) in all.iter().enumerate() {
-        let lasts = m.duration;
+        let next = fades(i + 1);
+        let over = next.filter(|f| !f.black).map_or(0.0, |f| f.lasts.min(touches[i].tail));
+        let lasts = m.duration + over;
         let part = |a: &str| skips.get(i).map_or(String::new(), |skip| format!("{a}trim=start={skip:.4}:duration={lasts:.4},{a}setpts=PTS-{skip:.4}/TB,"));
+        let (first, then) = touches.get(i).map_or(("", ""), |t| (&t.first, &t.then));
+        // The first part has nothing before it, so it can only come out of the black.
+        let into = fades(i).filter(|f| f.black || i == 0).map(|f| if i == 0 { f.lasts } else { f.lasts / 2.0 });
+        let out = next.filter(|f| f.black).map(|f| f.lasts / 2.0);
+        let dim = |name: &str| {
+            let into = into.map(|d| format!(",{name}=t=in:st=0:d={d:.3}"));
+            let out = out.map(|d| format!(",{name}=t=out:st={:.3}:d={d:.3}", m.duration - d));
+            into.unwrap_or_default() + &out.unwrap_or_default()
+        };
+        if i == 0 || fades(i).is_some_and(|f| !f.black) {
+            groups.push((String::new(), 0, 0.0));
+        }
+        let Some(group) = groups.last_mut() else { continue };
+        group.1 += 1;
+        group.2 += m.duration;
         if largest.is_some() {
             graph += &match m.video() {
                 Some(v) => format!(
-                    "[{i}:{}]{}{}scale=iw*sar:ih,scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate}:start_time=0,format=yuv420p[v{i}];",
-                    v.index, part(""), colours(v)
+                    "[{i}:{}]{first}{}{}scale=iw*sar:ih,scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,{then}pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate}:start_time=0,format=yuv420p{}[v{i}];",
+                    v.index, part(""), colours(v), dim("fade")
                 ),
                 None => format!("color=black:s={w}x{h}:r={rate}:d={lasts:.3},setsar=1,format=yuv420p[v{i}];"),
             };
-            order += &format!("[v{i}]");
+            group.0 += &format!("[v{i}]");
         }
         if !sounds.is_empty() {
             graph += &match m.sound() {
-                Some(a) => format!("[{i}:{}]{}{}aresample={hz}:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts={layout}[a{i}];", a.index, part("a"), widen(a)),
+                Some(a) => format!("[{i}:{}]{}{}aresample={hz}:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts={layout}{}[a{i}];", a.index, part("a"), widen(a), dim("afade")),
                 None => format!("anullsrc=r={hz}:cl={layout},atrim=duration={lasts:.3},aformat=sample_fmts=fltp[a{i}];"),
             };
-            order += &format!("[a{i}]");
+            group.0 += &format!("[a{i}]");
         }
     }
-    let (v, a) = (usize::from(largest.is_some()), usize::from(!sounds.is_empty()));
-    graph += &format!("{order}concat=n={}:v={v}:a={a}{}{}", all.len(), if v == 1 { "[v]" } else { "" }, if a == 1 { "[a]" } else { "" });
+    // The groups go over into each other one by one. What is there so far is made longer for that: its
+    // last picture stays and it is silent, so that nothing that follows comes earlier.
+    let mut at = 0.0;
+    let mut begun = 0;
+    for (g, (order, count, lasts)) in groups.iter().enumerate() {
+        let last = g + 1 == groups.len();
+        let (pv, pa) = if last && g == 0 { ("v".into(), "a".into()) } else { (format!("gv{g}"), format!("ga{g}")) };
+        graph += &format!("{order}concat=n={count}:v={v}:a={a}{}{};", if v == 1 { format!("[{pv}]") } else { String::new() }, if a == 1 { format!("[{pa}]") } else { String::new() });
+        if g > 0 {
+            let d = fades(begun).map_or(0.0, |f| f.lasts);
+            let before = if g == 1 { ("gv0".into(), "ga0".into()) } else { (format!("xv{}", g - 1), format!("xa{}", g - 1)) };
+            let (ov, oa) = if last { ("v".into(), "a".into()) } else { (format!("xv{g}"), format!("xa{g}")) };
+            if v == 1 {
+                graph += &format!("[{}]fps={rate},tpad=stop_mode=clone:stop_duration={:.3}[ev{g}];[{pv}]fps={rate}[nv{g}];[ev{g}][nv{g}]xfade=transition=fade:duration={d:.3}:offset={at:.4},format=yuv420p[{ov}];", before.0, d + 0.5);
+            }
+            if a == 1 {
+                graph += &format!("[{}]apad,atrim=duration={:.4}[ea{g}];[ea{g}][{pa}]acrossfade=d={d:.4}[{oa}];", before.1, at + d);
+            }
+        }
+        at += lasts;
+        begun += count;
+    }
+    graph.pop();
 
     let mut streams = vec![];
     if v == 1 {
@@ -1094,10 +1207,9 @@ fn put_on_top(movie: &mut Media, graph: String, files: usize, tops: &[(&Top, Med
     // Old recordings with few samples would make the music dull.
     let hz = if songs.is_empty() { own } else { own.max(44_100) };
     // The movie so far gets other names, because [v] and [a] are what comes out in the end.
-    let joined = graph.rfind("concat=").map_or(0, |at| at);
-    let mut out = graph[..joined].to_owned() + &graph[joined..].replace("[a]", "[s]");
+    let mut out = graph.replace("[a]", "[s]");
     if !tops.is_empty() {
-        out = out[..joined].to_owned() + &out[joined..].replace("[v]", "[m0]");
+        out = out.replace("[v]", "[m0]");
     }
     if movie.streams.is_empty() {
         // Only silent parts, for a file that is only sound: there was nothing to join.
@@ -1222,6 +1334,8 @@ fn size(file: &Path) -> f64 {
 pub struct Converter {
     tools: PathBuf,
     job: Job,
+    /// Whether that was stopped, for what takes several steps.
+    stopped: AtomicBool,
     /// For the cut screen, which can be used while something is being converted.
     preview: Mutex<Job>,
     /// For reading subtitles, which takes a while in a long video. Only the newest request matters.
@@ -1235,7 +1349,7 @@ pub struct Converter {
 
 impl Converter {
     pub fn new(tools: PathBuf) -> Self {
-        Self { tools, job: Job::default(), preview: Mutex::default(), reader: Job::default(), reading: Mutex::default(), part: Mutex::default(), cards: Mutex::default() }
+        Self { tools, job: Job::default(), stopped: AtomicBool::new(false), preview: Mutex::default(), reader: Job::default(), reading: Mutex::default(), part: Mutex::default(), cards: Mutex::default() }
     }
 
     fn look(&self, file: &Path) -> Result<Media, Failure> {
@@ -1457,15 +1571,22 @@ impl Converter {
     pub fn still(&self, file: &Path, at: f64) -> Result<Vec<u8>, Failure> {
         let job = self.preview.lock().unwrap();
         let picture = std::env::temp_dir().join(format!("MMBasicStudio picture {}.jpg", std::process::id()));
-        let mut args: Vec<OsString> = ["-v", "error", "-nostdin", "-y", "-ss"].map(Into::into).into();
-        args.extend([format!("{at:.3}").into(), "-i".into(), file.into()]);
-        args.extend("-map 0:V:0 -frames:v 1 -vf scale=iw*sar:ih,scale=-2:min(480\\,ih) -q:v 4 -f image2 -update 1".split(' ').map(Into::into));
-        args.push(picture.clone().into());
-        let run = job.run(&self.tools.join("ffmpeg.exe"), &args, |_| {});
-        let bytes = fs::read(&picture);
-        let _ = fs::remove_file(&picture);
-        run?;
-        bytes.map_err(|_| Failure::new("There is no picture here."))
+        // Close to the end of some files nothing is found. A little before that, there is a picture.
+        for back in [0.0, 0.5, 1.0, 2.0] {
+            let mut args: Vec<OsString> = ["-v", "error", "-nostdin", "-y", "-ss"].map(Into::into).into();
+            args.extend([format!("{:.3}", (at - back).max(0.0)).into(), "-i".into(), file.into()]);
+            args.extend("-map 0:V:0 -frames:v 1 -vf scale=iw*sar:ih,scale=-2:min(480\\,ih) -q:v 4 -f image2 -update 1".split(' ').map(Into::into));
+            args.push(picture.clone().into());
+            let run = job.run(&self.tools.join("ffmpeg.exe"), &args, |_| {});
+            let bytes = fs::read(&picture);
+            let _ = fs::remove_file(&picture);
+            match (run, bytes) {
+                (Err(JobError::Cancelled), _) => return Err(JobError::Cancelled.into()),
+                (Ok(_), Ok(bytes)) => return Ok(bytes),
+                _ => {}
+            }
+        }
+        Err(Failure::new("There is no picture here."))
     }
 
     /// Where a copied part can begin: the last full picture at or before `start`. The pictures after
@@ -1556,7 +1677,7 @@ impl Converter {
                 result => return result,
             }
         }
-        let (media, graph) = join(&all, video, &[]);
+        let (media, graph) = join(&all, video, &[], &[]);
         let input: Vec<OsString> = files.iter().flat_map(|f| ["-i".into(), f.into()]).collect();
         // Windows does not start a program with a longer command than about 32,000 letters.
         if input.iter().map(|a| a.len() + 3).sum::<usize>() > 30_000 {
@@ -1587,9 +1708,151 @@ impl Converter {
         size.ok_or_else(|| Failure::new("This picture cannot be used."))
     }
 
+    /// Pictures of a file from `at` on, `count` of them, one after another as plain dots.
+    fn dots(&self, path: &Path, media: &Media, at: f64, count: usize, (w, h): (usize, usize), grey: bool) -> Result<Vec<u8>, Failure> {
+        let Some(v) = media.video() else { return Ok(vec![]) };
+        let fps = v.fps.min(60.0);
+        let lasts = count as f64 / fps;
+        let (mut args, skip) = self.enter(path, media, true, at, at + lasts)?;
+        let (rate, kind) = (rate(fps), if grey { "gray" } else { "yuv420p" });
+        args.extend(["-filter_complex".into(), format!(
+            "[0:{}]trim=start={skip:.4}:duration={lasts:.4},setpts=PTS-{skip:.4}/TB,{}scale=iw*sar:ih,scale={w}:{h}:out_range=tv,setsar=1,fps={rate}:start_time=0,tpad=stop=-1:stop_mode=clone,trim=end_frame={count},format={kind}[v]",
+            v.index, colours(v)
+        ).into()]);
+        args.extend(["-map", "[v]", "-f", "rawvideo"].map(Into::into));
+        let to = Temporary::new("raw");
+        self.step(&args, &to.0)?;
+        fs::read(&to.0).map_err(|_| Failure::new("The disk is full."))
+    }
+
+    /// Runs ffmpeg for a part of the work.
+    fn step(&self, args: &[OsString], to: &Path) -> Result<(), Failure> {
+        let result = self.run(args, &[], to, 0.0, |_| {});
+        if self.stopped.load(Ordering::Relaxed) {
+            return Err(JobError::Cancelled.into());
+        }
+        result
+    }
+
+    /// Makes a file of a part that plays backwards, stands still or shakes less, because these need more
+    /// than one look at it. `tell` hears how many seconds are done.
+    fn get_ready(&self, path: &Path, media: &Media, piece: &Piece, part: Part, video: bool, mut tell: impl FnMut(f64)) -> Result<(Temporary, Media), Failure> {
+        let lasts = part.end - part.start;
+        let full = || Failure::new("The disk is full.");
+        let mut ready = Media { duration: lasts, start: 0.0, streams: vec![], ..media.clone() };
+        let mut args: Vec<OsString> = vec![];
+        let pictures = Temporary::new("m4v");
+        if let Some(v) = media.video().filter(|_| video) {
+            let fps = v.fps.min(60.0);
+            let (w, h) = v.seen();
+            let [w, h] = [w, h].map(|n| (n / 2.0).round().max(1.0) as usize * 2);
+            let size = w * h * 3 / 2;
+            let count = (lasts * fps).round().max(1.0) as usize;
+            // A few at a time, so that a long part does not fill the memory.
+            let some = (200_000_000 / size).clamp(1, 120);
+            let (from, whole) = if let Some(at) = piece.still { (at.max(0.0), 1) } else { (part.start, count) };
+            let blocks: Vec<(usize, usize)> = (0..whole).step_by(some).map(|a| (a, some.min(whole - a))).collect();
+            let time = |n: usize| from + n as f64 / fps;
+
+            let mut calm = None;
+            if piece.steady && piece.still.is_none() {
+                let (sw, sh) = (steady::SMALL, (steady::SMALL as f64 * h as f64 / w as f64).round().clamp(32.0, 1280.0) as usize);
+                let mut moves: Vec<Option<Move>> = vec![];
+                let mut last: Option<Grey> = None;
+                for &(a, n) in &blocks {
+                    let dots = self.dots(path, media, time(a), n, (sw, sh), true)?;
+                    for i in 0..n {
+                        // Where the file has no more pictures, nothing moves.
+                        let now = dots.get(i * sw * sh..(i + 1) * sw * sh).map(|d| Grey::new(sw, sh, d));
+                        if a + i > 0 {
+                            moves.push(last.as_ref().zip(now.as_ref()).and_then(|(a, b)| steady::between(a, b)));
+                        }
+                        last = now;
+                    }
+                    tell((a + n) as f64 / fps);
+                }
+                calm = Some(steady::calm(&moves, fps, h as f64 / w as f64));
+            }
+
+            let mut all = fs::File::create(&pictures.0).map_err(|_| full())?;
+            let order: Vec<_> = if piece.reverse { blocks.iter().rev().collect() } else { blocks.iter().collect() };
+            let mut made = 0;
+            for &(a, n) in order {
+                let mut dots = self.dots(path, media, time(a), n, (w, h), false)?;
+                // The sound of a file can be longer than its picture. The last picture then stays.
+                let mut back = 0.0;
+                while dots.len() < size && back < 8.0 {
+                    back = if back == 0.0 { 0.25 } else { back * 2.0 };
+                    let some = (back * fps).ceil() as usize;
+                    dots = self.dots(path, media, (time(a) - back).max(0.0), some.min(120), (w, h), false)?;
+                    if dots.len() >= size {
+                        dots = dots[dots.len() - size..].repeat(n);
+                    }
+                }
+                if dots.len() != size * n {
+                    return Err(Failure::new("There is no picture here."));
+                }
+                if let Some((to, zoom)) = &calm {
+                    steady::apply(&mut dots, w, h, &to[a..a + n], *zoom);
+                }
+                let raw = Temporary::new("raw");
+                let mut file = fs::File::create(&raw.0).map_err(|_| full())?;
+                for i in 0..n {
+                    let i = if piece.reverse { n - 1 - i } else { i };
+                    file.write_all(&dots[i * size..(i + 1) * size]).map_err(|_| full())?;
+                }
+                drop((file, dots));
+                let block = Temporary::new("m4v");
+                let mut args: Vec<OsString> = ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s"].map(Into::into).into();
+                args.extend([format!("{w}x{h}").into(), "-r".into(), rate(fps).into(), "-i".into(), raw.0.clone().into()]);
+                if piece.still.is_some() {
+                    args.extend(["-vf".into(), "loop=loop=-1:size=1".into(), "-frames:v".into(), count.to_string().into(), "-g".into(), "250".into()]);
+                } else {
+                    args.extend(["-g", "1"].map(Into::into));
+                }
+                args.extend(["-c:v", "mpeg4", "-q:v", "1", "-qmin", "1", "-f", "m4v"].map(Into::into));
+                self.step(&args, &block.0)?;
+                let mut block = fs::File::open(&block.0).map_err(|_| full())?;
+                std::io::copy(&mut block, &mut all).map_err(|_| full())?;
+                made += n;
+                if piece.still.is_none() {
+                    tell(made as f64 / fps + if calm.is_some() { lasts } else { 0.0 });
+                }
+            }
+            drop(all);
+            args.extend(["-r".into(), rate(fps).into(), "-f".into(), "m4v".into(), "-i".into(), pictures.0.clone().into()]);
+            let mut v = Stream { index: 0, width: w as f64, height: h as f64, fps, dot: 1.0, turned: false, ..v.clone() };
+            if !colours(&v).is_empty() {
+                // These were changed above.
+                v.meaning = ["bt709".into(), "bt709".into(), "bt709".into()];
+                v.transfer.clear();
+            }
+            ready.streams.push(v);
+        }
+        let n = ready.streams.len() as u64;
+        let mut sound = None;
+        if let Some(a) = media.sound().filter(|_| piece.still.is_none()) {
+            let (read, skip) = self.enter(path, media, false, part.start, part.end)?;
+            args.extend(read);
+            let back = if piece.reverse { ",areverse" } else { "" };
+            sound = Some(format!("[{n}:{}]atrim=start={skip:.4}:duration={lasts:.4},asetpts=PTS-{skip:.4}/TB,aresample=async=1:first_pts=0,apad,atrim=duration={lasts:.4}{back}[a]", a.index));
+            ready.streams.push(Stream { index: n, ..a.clone() });
+        }
+        if n == 1 {
+            args.extend(["-map", "0:v", "-c:v", "copy"].map(Into::into));
+        }
+        if let Some(sound) = sound {
+            args.extend(["-filter_complex".into(), sound.into(), "-map".into(), "[a]".into(), "-c:a".into(), "pcm_f32le".into()]);
+        }
+        let file = Temporary::new("mkv");
+        self.step(&args, &file.0)?;
+        Ok((file, ready))
+    }
+
     /// Makes one video out of parts of several files, in this order, with `tops` over it
     /// and `songs` along with it.
-    pub fn movie(&self, pieces: &[Piece], tops: &[Top], songs: &[Song], wanted: &Wanted, folder: &Path, on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
+    pub fn movie(&self, pieces: &[Piece], tops: &[Top], songs: &[Song], wanted: &Wanted, folder: &Path, mut on_progress: impl FnMut(Progress)) -> Result<PathBuf, Failure> {
+        self.stopped.store(false, Ordering::Relaxed);
         let video = wanted.format.is_video();
         let mut known: HashMap<&Path, Media> = HashMap::new();
         let (mut all, mut skips, mut input) = (vec![], vec![], Vec::<OsString>::new());
@@ -1598,32 +1861,76 @@ impl Converter {
         if !songs.iter().all(sane) {
             return Err(Failure::new("These changes cannot be made to this file."));
         }
-        // A black part has nothing to hear, unless another sound plays there.
-        for Piece { path, part } in pieces.iter().filter(|p| video || p.path.is_some() || !songs.is_empty()) {
+        // A black part or a still picture has nothing to hear, unless another sound plays there.
+        let pieces: Vec<_> = pieces.iter().filter(|p| video || (p.path.is_some() && p.still.is_none()) || !songs.is_empty()).collect();
+        let lasting = |p: &Piece| (p.part.end - p.part.start).max(0.0);
+        let mut touches: Vec<Touch> = vec![];
+        // Some parts are made ready first. This is how much of all the work that is, in seconds of video.
+        let whole: f64 = pieces.iter().map(|p| lasting(p)).sum();
+        let extra = |p: &Piece| if p.path.is_some() && p.still.is_none() { lasting(p) * (f64::from(u8::from(p.reverse || p.steady && video)) + f64::from(u8::from(p.steady && video))) } else { 0.0 };
+        let before: f64 = pieces.iter().map(|p| extra(p)).sum();
+        let (begun, mut done) = (Instant::now(), 0.0);
+        let mut report = |p: Option<Progress>, done: f64| {
+            let part = (done + p.as_ref().and_then(|p| p.percent).unwrap_or(0.0) / 100.0 * whole) / (before + whole);
+            let left = (part > 0.02).then(|| begun.elapsed().as_secs_f64() / part * (1.0 - part));
+            on_progress(if before > 0.0 { Progress { percent: Some((part * 100.0).min(100.0)), eta: left, again: p.is_some_and(|p| p.again) } } else { p.unwrap_or(Progress { percent: None, eta: None, again: false }) });
+        };
+        // Kept until the movie is made.
+        let mut made_ready = vec![];
+        for (i, piece) in pieces.iter().enumerate() {
+            let Piece { path, part, .. } = piece;
+            let most = |k: usize| pieces.get(k).map_or(f64::MAX, |p| lasting(p) / 2.0);
+            let fade = piece.fade.map(|f| Fade { lasts: f.lasts.min(most(i)).min(if i > 0 { most(i - 1) } else { f64::MAX }), ..f }).filter(|f| f.lasts > 0.01);
+            let mut touch = Touch { fade, ..Touch::default() };
+            let path = path.as_ref().filter(|_| video || piece.still.is_none());
             let start = part.start.max(0.0);
             let Some(path) = path else {
-                let lasts = part.end - start;
+                let lasts = part.end - part.start;
                 if !(lasts > 0.0) {
                     return Err(Failure::new("The end must be after the start."));
                 }
                 // Not used, but every part has its place among the files.
                 input.extend(["-f", "lavfi", "-t", "0.1", "-i", "color=black:s=16x16"].map(Into::into));
                 skips.push(0.0);
+                touches.push(touch);
                 all.push(Media { duration: lasts, start: 0.0, bitrate: 0.0, streams: vec![], fix: Fix::default(), sound_filter: None, burn: None, more_words: false });
                 continue;
             };
             if !known.contains_key(path.as_path()) {
-                known.insert(path, self.look(path)?);
+                known.insert(path.as_path(), self.look(path)?);
             }
             let media = &known[path.as_path()];
-            let end = if media.duration > 0.0 { part.end.min(media.duration) } else { part.end };
+            let end = if media.duration > 0.0 && piece.still.is_none() { part.end.min(media.duration) } else { part.end };
             // Written this way round so that NaN is refused too.
             if !(end - start > 0.0) {
                 return Err(Failure::new("The end must be after the start."));
             }
-            let (read, skip) = self.enter(path, media, video, start, end)?;
+            if piece.still.is_some() || piece.reverse || (piece.steady && video && media.has_video()) {
+                let at = done;
+                let (file, ready) = self.get_ready(path, media, piece, Part { start, end }, video, |seconds| report(None, at + seconds))?;
+                done += extra(piece);
+                // It has to say what its colours mean, or they would change beside other parts.
+                if let Some(v) = ready.video() {
+                    touch.then = piece.filters(v);
+                    let [matrix, primaries, transfer] = v.meaning.clone().map(|m| if m.is_empty() { "unknown".into() } else { m });
+                    touch.first = format!("setparams=range=tv:colorspace={matrix}:color_primaries={primaries}:color_trc={transfer},");
+                }
+                input.extend(["-i".into(), file.0.clone().into()]);
+                made_ready.push(file);
+                skips.push(0.0);
+                touches.push(touch);
+                all.push(ready);
+                continue;
+            }
+            if let Some(v) = media.video() {
+                touch.then = piece.filters(v);
+            }
+            // If the next part comes up over this one, it goes on below it.
+            touch.tail = pieces.get(i + 1).and_then(|p| p.fade).filter(|f| !f.black).map_or(0.0, |f| f.lasts.min(media.duration - end).max(0.0));
+            let (read, skip) = self.enter(path, media, video, start, end + touch.tail)?;
             input.extend(read);
             skips.push(skip);
+            touches.push(touch);
             all.push(Media { duration: end - start, ..media.clone() });
         }
         let Some(first) = pieces.iter().find_map(|p| p.path.as_ref()) else { return Err(Failure::new("The movie has no parts.")) };
@@ -1633,7 +1940,7 @@ impl Converter {
         if !video && songs.is_empty() && all.iter().any(|m| m.sound().is_none()) {
             return Err(Failure::new("One of these files has no sound."));
         }
-        let (mut media, mut graph) = join(&all, video, &skips);
+        let (mut media, mut graph) = join(&all, video, &skips, &touches);
         // Kept until the movie is made.
         let mut pictures = vec![];
         let tops = if video { tops } else { &[] };
@@ -1680,7 +1987,7 @@ impl Converter {
         }
         let stem = format!("{} movie", first.file_stem().unwrap_or_default().to_string_lossy());
         let source = Source { input, bytes: 0.0, media, can_copy: false, skip: None, graph: Some(graph), joined: true };
-        self.save(folder, &stem, wanted.format.extension(), |to| self.make(&source, wanted, to, on_progress))
+        self.save(folder, &stem, wanted.format.extension(), |to| self.make(&source, wanted, to, |p| report(Some(p), before)))
     }
 
     fn join_copies(&self, files: &[PathBuf], all: &[Media], wanted: &Wanted, to: &Path, on_progress: impl FnMut(Progress)) -> Result<(), Failure> {
@@ -1823,12 +2130,13 @@ impl Converter {
     }
 
     pub fn cancel(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
         self.job.cancel()
     }
 
     pub fn close(&self) {
         self.reader.cancel();
-        self.job.cancel();
+        self.cancel();
         self.clean();
     }
 }
@@ -2347,7 +2655,7 @@ mod tests {
         let ts = place.make("tv.ts", "-f lavfi -i color=red:s=640x360:r=30:d=4 -f lavfi -i color=blue:s=640x360:r=30:d=4 -f lavfi -i sine=d=8 -filter_complex [0][1]concat=n=2[v] -map [v] -map 2 -c:v libopenh264 -g 90 -c:a aac");
         // Larger, tall, silent, and lime only between 2 and 4.
         let two = place.make("اثنان.mkv", "-f lavfi -i color=black:s=720x1280:r=25:d=2 -f lavfi -i color=lime:s=720x1280:r=25:d=2 -f lavfi -i color=black:s=720x1280:r=25:d=2 -filter_complex [0][1][2]concat=n=3 -c:v libopenh264 -g 250");
-        let piece = |path: &Path, start: f64, end: f64| Piece { path: Some(path.into()), part: Part { start, end } };
+        let piece = |path: &Path, start: f64, end: f64| Piece { path: Some(path.into()), part: Part { start, end }, ..Piece::default() };
         for one in [&one, &ts] {
             for format in [Mp4, Webm, Mkv, Avi] {
                 // Video 2 covers the first one from 3 to 5.
@@ -2401,7 +2709,7 @@ mod tests {
         let logo = place.make("logo.png", "-f lavfi -i color=red:s=50x100,format=rgba,pad=100:100:0:0:black@0 -frames:v 1 -update 1");
         assert_eq!(c.picture(&logo).unwrap(), (100.0, 100.0));
         assert!(c.picture(&place.make("song.mp3", SOUND)).is_err());
-        let piece = |path: Option<&Path>, start: f64, end: f64| Piece { path: path.map(Into::into), part: Part { start, end } };
+        let piece = |path: Option<&Path>, start: f64, end: f64| Piece { path: path.map(Into::into), part: Part { start, end }, ..Piece::default() };
         // Two black seconds between two parts of the film.
         let pieces = [piece(Some(&film), 0.0, 3.0), piece(None, 0.0, 2.0), piece(Some(&film), 3.0, 8.0)];
         let top = |path: Option<&Path>, from: f64, to: f64, left: f64| Top {
@@ -2444,6 +2752,170 @@ mod tests {
         assert!((c.look(&file).unwrap().duration - 5.0).abs() < 0.1);
     }
 
+    /// Red for 4 seconds with a tone of 440 Hz, then blue with 2000 Hz. It says what its colours mean, as cameras do.
+    fn two_halves(place: &Place, name: &str) -> PathBuf {
+        place.make(name, "-f lavfi -i color=red:s=640x360:r=30:d=4 -f lavfi -i color=blue:s=640x360:r=30:d=4 -f lavfi -i sine=f=440:d=4 -f lavfi -i sine=f=2000:d=4 -filter_complex [0][1]concat=n=2,scale=out_color_matrix=bt709,format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709[v];[2][3]concat=n=2:v=0:a=1[a] -map [v] -map [a] -c:v libopenh264 -b:v 3M -g 250 -c:a aac")
+    }
+    fn film(path: &Path, start: f64, end: f64) -> Piece {
+        Piece { path: Some(path.into()), part: Part { start, end }, ..Piece::default() }
+    }
+
+    #[test]
+    fn changes_the_colours_of_a_part() {
+        let place = Place::new("colours");
+        let c = Converter::new(tools());
+        // One in the middle and one so strong that parts of it are cut off. The second says what its colours mean.
+        for brown in [
+            place.make("brown.mp4", "-f lavfi -i color=0x8c6450:s=640x360:r=30:d=3 -c:v libopenh264 -b:v 3M"),
+            place.make("red.mp4", "-f lavfi -i color=0xe62814:s=1280x720:r=30:d=3 -vf scale=out_color_matrix=bt709,format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709 -c:v libopenh264 -b:v 3M"),
+        ] {
+        let start = colour(&brown, 1.0).map(f64::from);
+        // The same as the page does: CSS brightness, contrast and saturate.
+        let page = |bright: f64, contrast: f64, color: f64| {
+            let (b, k, s) = (1.0 + bright / 150.0, 1.0 + contrast / 150.0, 1.0 + color / 100.0);
+            let all = start.map(|n| ((n * b).min(255.0) - 127.5) * k + 127.5);
+            let all = all.map(|n| n.clamp(0.0, 255.0));
+            let grey = 0.213 * all[0] + 0.715 * all[1] + 0.072 * all[2];
+            all.map(|n| (grey + (n - grey) * s).clamp(0.0, 255.0))
+        };
+        for (bright, contrast, color) in [(50.0, 0.0, 0.0), (-50.0, 0.0, 0.0), (0.0, 60.0, 0.0), (0.0, -60.0, 0.0), (0.0, 0.0, -100.0), (0.0, 0.0, 60.0), (30.0, 40.0, -30.0)] {
+            // The part after it stays as it is.
+            let parts = [Piece { bright, contrast, color, ..film(&brown, 0.0, 2.0) }, film(&brown, 0.0, 1.0)];
+            let file = c.movie(&parts, &[], &[], &ask(Mp4), &place.out(), |_| {}).unwrap();
+            let (found, wanted) = (colour(&file, 1.0), page(bright, contrast, color));
+            assert!(found.iter().zip(wanted).all(|(f, w)| (f64::from(*f) - w).abs() < 8.0), "{bright} {contrast} {color}: {found:?} instead of {wanted:?}");
+            assert!(colour(&file, 2.5).iter().zip(start).all(|(f, w)| (f64::from(*f) - w).abs() < 4.0));
+        }
+        }
+    }
+
+    #[test]
+    fn fades_between_parts() {
+        let place = Place::new("fades");
+        let c = Converter::new(tools());
+        let one = two_halves(&place, "it's one.mp4");
+        let fade = |black: bool, lasts: f64| Some(Fade { black, lasts });
+        let near = |f: [u8; 3], w: [i32; 3]| f.iter().zip(w).all(|(f, w)| (i32::from(*f) - w).abs() < 28);
+        for format in [Mp4, Webm, Avi] {
+            // Red goes over into blue from 1.9 on, for half of its own length at most, and blue into red through black around 4.9.
+            let parts = [film(&one, 0.0, 1.9), Piece { fade: fade(false, 1.8), ..film(&one, 5.0, 8.0) }, Piece { fade: fade(true, 1.0), ..film(&one, 1.0, 3.0) }];
+            let file = c.movie(&parts, &[], &[], &ask(format), &place.out(), |_| {}).unwrap_or_else(|e| panic!("{format:?}: {}", e.error));
+            assert!((c.look(&file).unwrap().duration - 6.9).abs() < 0.12, "{format:?} lasts {}", c.look(&file).unwrap().duration);
+            for (at, wanted) in [(1.7, [255, 0, 0]), (2.37, [128, 0, 128]), (3.0, [0, 0, 255]), (3.8, [0, 0, 255]), (4.3, [0, 0, 255]), (4.65, [0, 0, 128]), (4.9, [0, 0, 0]), (5.15, [128, 0, 0]), (5.6, [255, 0, 0])] {
+                assert!(near(colour(&file, at), wanted), "{format:?} at {at}: {:?} instead of {wanted:?}", colour(&file, at));
+            }
+            // The sounds go over too: 440 gets quiet and 2000 loud.
+            assert!(tone(&file, 1.0, 440) - tone(&file, 2.0, 440) > 3.0 && tone(&file, 3.8, 440) < -45.0);
+            assert!(tone(&file, 1.0, 2000) < -45.0 && tone(&file, 2.0, 2000) > -40.0 && tone(&file, 3.2, 2000) > tone(&file, 2.0, 2000) + 3.0);
+        }
+        // At the end of its file, the last picture stays. Many in a row stay in step, and so does what lies on top.
+        let mut parts = vec![Piece { fade: fade(false, 1.0), ..film(&one, 1.0, 3.0) }];
+        for i in 0..12 {
+            parts.push(Piece { fade: fade(i % 3 == 2, 0.5), ..if i % 2 == 0 { film(&one, 6.0, 8.0) } else { film(&one, 1.0, 3.0) } });
+        }
+        parts.push(Piece { fade: fade(false, 1.0), part: Part { start: 0.0, end: 2.0 }, ..Piece::default() });
+        let file = c.movie(&parts, &[], &[], &ask(Mp4), &place.out(), |_| {}).unwrap();
+        assert!((c.look(&file).unwrap().duration - 28.0).abs() < 0.12);
+        assert!(near(colour(&file, 0.5), [128, 0, 0]) && near(colour(&file, 26.5), [128, 0, 0]) && near(colour(&file, 27.5), [0, 0, 0]));
+        for i in 0..13 {
+            let wanted = if i % 2 == 0 { RED } else { BLUE };
+            assert!(is(colour(&file, i as f64 * 2.0 + 1.2), wanted), "part {i}: {:?}", colour(&file, i as f64 * 2.0 + 1.2));
+        }
+        // Just before and after a border: nothing has come early.
+        assert!(is(colour(&file, 21.9), RED) && !is(colour(&file, 22.25), RED) && is(colour(&file, 22.6), BLUE));
+        let file = c.movie(&parts[..4], &[], &[], &ask(Mp3), &place.out(), |_| {}).unwrap();
+        assert!((c.look(&file).unwrap().duration - 8.0).abs() < 0.1 && tone(&file, 3.0, 2000) > -40.0 && tone(&file, 3.0, 440) < -45.0);
+    }
+
+    #[test]
+    fn plays_backwards_and_stands_still() {
+        let place = Place::new("back");
+        let c = Converter::new(tools());
+        let one = two_halves(&place, "عكس one.mp4");
+        // From an old recording that does not begin at 0, with 25 pictures a second.
+        let ts = place.make("tv.ts", "-f lavfi -i color=red:s=640x360:r=25:d=4 -f lavfi -i color=blue:s=640x360:r=25:d=4 -f lavfi -i sine=f=440:d=4 -f lavfi -i sine=f=2000:d=4 -filter_complex [0][1]concat=n=2[v];[2][3]concat=n=2:v=0:a=1[a] -map [v] -map [a] -c:v libopenh264 -g 90 -c:a aac");
+        let temporary = || fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with(&format!("MMBasicStudio {} ", std::process::id())) && f.path().extension().is_some_and(|e| e == "m4v")).count();
+        for (one, format) in [(&one, Mp4), (&one, Webm), (&ts, Mp4)] {
+            // Blue, and red from second 2. Then red stands still for 2 seconds, and goes on with blue.
+            let parts = [Piece { reverse: true, ..film(one, 1.0, 6.0) }, Piece { still: Some(1.0), ..film(one, 0.0, 2.0) }, film(one, 5.0, 7.0)];
+            let mut shown = vec![];
+            let file = c.movie(&parts, &[], &[], &ask(format), &place.out(), |p| shown.extend(p.percent)).unwrap_or_else(|e| panic!("{format:?}: {}", e.error));
+            assert!((c.look(&file).unwrap().duration - 9.0).abs() < 0.12);
+            assert!(shown.windows(2).all(|w| w[0] <= w[1]) && shown.last().unwrap() > &90.0, "{shown:?}");
+            for (at, wanted) in [(0.1, BLUE), (1.85, BLUE), (2.15, RED), (4.9, RED), (5.1, RED), (6.9, RED), (7.1, BLUE), (8.8, BLUE)] {
+                assert!(is(colour(&file, at), wanted), "{one:?} {format:?} at {at}: {:?}", colour(&file, at));
+            }
+            // The same red and blue as beside it, and not only about the same.
+            let (a, b) = (colour(&file, 1.0), colour(&file, 8.0));
+            assert!(a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 5), "{a:?} {b:?}");
+            for (at, hz, heard) in [(0.5, 2000, true), (0.5, 440, false), (3.0, 440, true), (3.0, 2000, false), (5.6, 440, false), (7.6, 2000, true)] {
+                assert_eq!(tone(&file, at, hz) > -40.0, heard, "{format:?} {hz} at {at}: {}", tone(&file, at, hz));
+            }
+        }
+        // A picture at the very end, and a part longer than its picture.
+        let long = place.make("long.mkv", "-f lavfi -i color=lime:s=320x240:r=30:d=3 -f lavfi -i sine=d=6 -c:v libopenh264 -c:a aac");
+        let file = c.movie(&[Piece { still: Some(3.0), ..film(&long, 0.0, 1.0) }, Piece { reverse: true, ..film(&long, 0.0, 6.0) }], &[], &[], &ask(Mp4), &place.out(), |_| {}).unwrap();
+        assert!(is(colour(&file, 0.5), LIME) && is(colour(&file, 1.5), LIME) && is(colour(&file, 6.8), LIME));
+        // Just before the end of an old file, where there is nothing to start from.
+        let old = place.make("old.mpg", "-f lavfi -i color=lime:s=640x360:r=30:d=8 -f lavfi -i sine=d=8 -c:v mpeg2video -c:a mp2");
+        assert!(c.still(&old, 7.85).unwrap().len() > 500);
+        // For sound alone, a still picture is left out.
+        let file = c.movie(&[Piece { reverse: true, ..film(&one, 1.0, 6.0) }, Piece { still: Some(1.0), ..film(&one, 0.0, 2.0) }], &[], &[], &ask(Mp3), &place.out(), |_| {}).unwrap();
+        assert!((c.look(&file).unwrap().duration - 5.0).abs() < 0.1 && tone(&file, 0.5, 2000) > -40.0 && tone(&file, 3.0, 440) > -40.0);
+        assert_eq!(temporary(), 0);
+    }
+
+    #[test]
+    fn takes_out_shaking_and_noise() {
+        let place = Place::new("calm");
+        let c = Converter::new(tools());
+        // A picture with something to hold on to, seen through a camera that shakes by up to 14 dots.
+        let scene = place.make("scene.png", "-f lavfi -i color=gray:s=60x40,noise=alls=100:all_seed=5,scale=900:600:flags=bicubic -frames:v 1 -update 1");
+        let made = ffmpeg().args(["-v", "error", "-loop", "1", "-framerate", "30", "-t", "4", "-i"]).arg(&scene)
+            .args(["-vf", "crop=640:360:x='130+7*sin(n*1.1)+7*sin(n*2.3)':y='120+6*sin(n*1.7)+6*cos(n*0.9)',format=yuv420p", "-c:v", "libopenh264", "-b:v", "8M"]).arg(place.0.join("shaky.mp4")).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let shaky = place.0.join("shaky.mp4");
+        // How different each picture is from the one before, on average.
+        let moving = |file: &Path| {
+            let out = ffmpeg().args(["-v", "error", "-ss", "1", "-t", "2", "-i"]).arg(file).args(["-vf", "scale=320:180,format=gray", "-f", "rawvideo", "-"]).output().unwrap().stdout;
+            let all: Vec<_> = out.chunks_exact(320 * 180).collect();
+            all.windows(2).map(|w| w[0].iter().zip(w[1]).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>()).sum::<f64>() / (all.len() as f64 - 1.0) / 57_600.0
+        };
+        let plain = c.movie(&[film(&shaky, 0.0, 4.0)], &[], &[], &ask(Mp4), &place.out(), |_| {}).unwrap();
+        let calm = c.movie(&[Piece { steady: true, ..film(&shaky, 0.0, 4.0) }], &[], &[], &ask(Mp4), &place.out(), |_| {}).unwrap();
+        assert!((c.look(&calm).unwrap().duration - 4.0).abs() < 0.1);
+        assert!(moving(&calm) < moving(&plain) * 0.3, "{} from {}", moving(&calm), moving(&plain));
+        // Backwards too, and a part where nothing can be seen stays as it is.
+        let back = c.movie(&[Piece { steady: true, reverse: true, ..film(&shaky, 0.0, 4.0) }], &[], &[], &ask(Mp4), &place.out(), |_| {}).unwrap();
+        assert!(moving(&back) < moving(&plain) * 0.3);
+        let one = two_halves(&place, "one.mp4");
+        let file = c.movie(&[Piece { steady: true, ..film(&one, 2.0, 6.0) }], &[], &[], &ask(Mp4), &place.out(), |_| {}).unwrap();
+        assert!(is(colour(&file, 1.8), RED) && is(colour(&file, 2.2), BLUE) && tone(&file, 0.5, 440) > -40.0 && tone(&file, 3.0, 2000) > -40.0);
+
+        // Noise on a picture that stands still. Without it, the picture is closer to the one it was made from.
+        let plain_scene = place.make("plain.mkv", "-f lavfi -i color=gray:s=30x17,noise=alls=60:all_seed=5,scale=640:360:flags=bicubic,setsar=1,loop=loop=-1:size=1 -t 2 -c:v ffv1");
+        let noisy = place.0.join("noisy.mkv");
+        assert!(ffmpeg().args(["-v", "error", "-i"]).arg(&plain_scene).args(["-vf", "noise=alls=30:allf=t", "-c:v", "ffv1"]).arg(&noisy).status().unwrap().success());
+        let picture = |file: &Path| ffmpeg().args(["-v", "error", "-ss", "1", "-i"]).arg(file).args(["-vf", "format=gray", "-frames:v", "1", "-f", "rawvideo", "-"]).output().unwrap().stdout;
+        let wrong = |clean: bool| {
+            let file = c.movie(&[Piece { clean, ..film(&noisy, 0.0, 2.0) }], &[], &[], &Wanted { quality: Level::High, ..ask(Webm) }, &place.out(), |_| {}).unwrap();
+            picture(&file).iter().zip(picture(&plain_scene)).map(|(a, b)| f64::from(a.abs_diff(b)).powi(2)).sum::<f64>()
+        };
+        let (plain, clean) = (wrong(false), wrong(true));
+        assert!(plain > 0.0 && clean < plain * 0.6, "{clean} from {plain}");
+
+        // It can be stopped while a part is made ready, and leaves nothing.
+        let c = Arc::new(c);
+        let other = c.clone();
+        let (file, out) = (shaky.clone(), place.out());
+        let before = fs::read_dir(&out).unwrap().count();
+        let run = thread::spawn(move || other.movie(&vec![Piece { steady: true, ..film(&file, 0.0, 4.0) }; 6], &[], &[], &ask(Mp4), &out, |_| {}));
+        thread::sleep(Duration::from_millis(1500));
+        c.cancel();
+        assert!(run.join().unwrap().unwrap_err().cancelled);
+        assert_eq!(fs::read_dir(place.out()).unwrap().count(), before);
+    }
+
     #[test]
     fn plays_sounds_along_with_a_movie() {
         let place = Place::new("songs");
@@ -2454,7 +2926,7 @@ mod tests {
         // 3000 Hz, and 2000 Hz only from second 4.
         let high = place.make("it's عال.mp3", "-f lavfi -i sine=f=3000:d=20 -f lavfi -i color=red:s=200x200:r=1:d=1 -map 0 -map 1 -c:v mjpeg -disposition:v attached_pic");
         let late = place.make("late.m4a", "-f lavfi -i anullsrc=r=44100:cl=mono:d=4 -f lavfi -i sine=f=2000:d=6 -filter_complex [0][1]concat=n=2:v=0:a=1 -c:a aac");
-        let piece = |path: Option<&Path>, start: f64, end: f64| Piece { path: path.map(Into::into), part: Part { start, end } };
+        let piece = |path: Option<&Path>, start: f64, end: f64| Piece { path: path.map(Into::into), part: Part { start, end }, ..Piece::default() };
         let song = |path: &Path, from: f64, to: f64, start: f64| Song { path: path.into(), from, to, start, volume: 1.0, fade_in: 0.0, fade_out: 0.0 };
         let near = |a: f64, b: f64| (a - b).abs() < 1.5;
         let (own, up) = (tone(&film, 1.0, 440), tone(&high, 1.0, 3000));
