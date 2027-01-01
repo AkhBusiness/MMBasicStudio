@@ -159,6 +159,7 @@ const ARABIC = {
   'This time is too long for this file.': 'هذه المدة أطول من أن تقسم هذا الملف.',
   'This makes more than 100 parts. Type a longer time.': 'ينتج عن هذا أكثر من 100 جزء. اكتب مدة أطول.',
   'There is a part here already. Split it, or make it shorter first.': 'يوجد جزء هنا أصلًا. قسّمه أو قصّره أولًا.',
+  'These parts would be too short.': 'ستكون هذه الأجزاء قصيرة جدًا.',
   'Parts cannot overlap.': 'لا يمكن أن تتداخل الأجزاء.',
   'The picture could not be saved in this folder.': 'تعذر حفظ الصورة في هذا المجلد.',
   'Title screen': 'شاشة عنوان',

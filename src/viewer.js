@@ -6,6 +6,10 @@ function exactClock(s) {
   return `${clock(Math.floor(all / 100))}.${String(all % 100).padStart(2, '0')}`
 }
 
+// A player runs on a little before it stands still. Going to the very place where it says it is does
+// nothing, and the picture can be one further than that. Going this much further shows the right one.
+const SETTLE = 0.0007
+
 let opening = false
 // Looks at a file before a screen opens for it. Gives nothing after saying what is wrong with it.
 async function lookAt(path) {
@@ -80,7 +84,14 @@ function makeViewer({ player, still, seek, play: playBtn, now }, onChange, onTim
   }
   const changed = () => { if (view.file) onChange() }
   player.addEventListener('play', () => { changed(); follow() })
-  player.addEventListener('pause', changed)
+  player.addEventListener('pause', () => {
+    // The place that is marked has to be the picture that is shown.
+    if (view.file && view.plays && !player.seeking) {
+      if (player.ended) view.at = Math.min(player.currentTime, view.file.duration)
+      else view.goTo(stopAt !== null && player.currentTime >= stopAt ? stopAt : player.currentTime + SETTLE)
+    }
+    changed()
+  })
   playBtn.addEventListener('click', () => (player.paused ? view.play() : player.pause()))
   seek.addEventListener('input', () => {
     stopAt = null

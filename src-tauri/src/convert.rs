@@ -1606,22 +1606,48 @@ impl Converter {
         Err(Failure::new("There is no picture here."))
     }
 
+    /// When the newest picture until this moment begins. Some are seen for long, such as the last one
+    /// of a file with a longer sound. Only looks at the times, without decoding anything.
+    fn newest_picture(&self, job: &Job, file: &Path, media: &Media, index: u64, at: f64) -> Option<f64> {
+        let until = at + media.start;
+        for from in [format!("{:.3}", (until - 5.0).max(media.start)), String::new()] {
+            let mut args: Vec<OsString> = ["-v", "error", "-select_streams"].map(Into::into).into();
+            args.extend([index.to_string().into(), "-show_entries".into(), "packet=pts_time".into(), "-of".into(), "csv=p=0".into(), "-read_intervals".into()]);
+            args.extend([format!("{from}%{:.3}", until + 1.0).into(), file.into()]);
+            let mut newest = None;
+            let read = job.run(&self.tools.join("ffprobe.exe"), &args, |line| {
+                if let Ok(time) = line.trim().trim_end_matches(',').parse::<f64>() {
+                    if time <= until + 0.0006 && newest.is_none_or(|n| time > n) {
+                        newest = Some(time);
+                    }
+                }
+            });
+            if read.is_ok() && newest.is_some() {
+                return newest.map(|n| (n - media.start).clamp(0.0, at));
+            }
+        }
+        None
+    }
+
     /// The picture that is seen at a moment of a video, in full size and with all its colours.
     fn frame(&self, job: &Job, file: &Path, at: f64) -> Result<Temporary, Failure> {
         let media = self.look_with(job, file)?;
         let Some(v) = media.video() else { return Err(Failure::new("There is no picture here.")) };
         let to = Temporary::new("png");
-        // The newest one until then. It can be older than usual, such as at the end of a file with a
-        // longer sound. TV recordings have to be entered earlier, or they begin at the next full picture.
+        // The newest one until then. TV recordings have to be entered earlier, or they begin at the next full picture.
         let one = 1.0 / v.fps.clamp(1.0, 240.0);
-        let mut wrong = None;
-        for (enter, back) in [(one, one), (4.0, one), (13.0, one), (4.0, 3.0), (20.0, 15.0), (at, at)] {
-            let from = (at - enter).max(0.0);
+        let (mut at, mut wrong) = (at, None);
+        for (i, (enter, back)) in [(one, one), (one, one), (4.0, one), (13.0, one), (20.0, 3.0)].into_iter().enumerate() {
+            if i == 1 {
+                at = self.newest_picture(job, file, &media, v.index, at).unwrap_or(at);
+            }
+            // Whole thousandths, because some files cannot count finer than that.
+            let from = ((at - enter).max(0.0) * 1000.0).floor() / 1000.0;
             let mut args: Vec<OsString> = ["-v", "error", "-nostdin", "-y", "-ss"].map(Into::into).into();
             args.extend([format!("{from:.4}").into(), "-t".into(), format!("{:.4}", at - from + 1.0).into(), "-i".into(), file.into()]);
             args.extend(["-map".into(), format!("0:{}", v.index).into(), "-vf".into()]);
-            let (start, end) = ((at - back).max(0.0) - from, at - from + 0.002);
-            args.push(format!("trim=start={start:.4}:end={end:.4},{}scale=iw*sar:ih:in_color_matrix={},setsar=1,format=rgb24", colours(v), matrix(v)).into());
+            let (start, end) = (((at - back).max(0.0) - from).max(0.0), at - from + 0.0006);
+            args.push(format!("trim=start={start:.6}:end={end:.6},{}scale=iw*sar:ih:in_color_matrix={},setsar=1,format=rgb24", colours(v), matrix(v)).into());
             args.extend("-fps_mode passthrough -c:v png -f image2 -update 1".split(' ').map(Into::into));
             args.push(to.0.clone().into());
             match job.run(&self.tools.join("ffmpeg.exe"), &args, |_| {}) {
@@ -2900,7 +2926,7 @@ mod tests {
         for (name, more) in [("عد it's one.mkv", "-c:v ffv1"), ("one.mp4", "-c:v libopenh264 -b:v 8M -g 100"), ("one.ts", "-c:v libopenh264 -b:v 8M -g 50"), ("one.mpg", "-c:v mpeg2video -q:v 1 -g 12"), ("one.webm", "-c:v libvpx-vp9 -crf 5 -b:v 0 -cpu-used 8 -g 100")] {
             let one = counted(&place, name, more);
             // In the middle of a picture, exactly at its start, at the first and after the last.
-            for (at, n) in [(1.02, 25.0), (1.04, 26.0), (1.0799, 26.0), (0.0, 0.0), (3.97, 99.0), (4.0, 99.0)] {
+            for (at, n) in [(1.02, 25.0), (1.04, 26.0), (1.0799, 26.0), (1.0785, 26.0), (1.1185, 27.0), (0.0, 0.0), (3.97, 99.0), (4.0, 99.0)] {
                 let file = c.save_picture(&one, at, &place.out()).unwrap_or_else(|e| panic!("{name} at {at}: {}", e.error));
                 assert!((grey(&file) - wanted(n)).abs() < 2.2, "{name} at {at}: {} instead of {}", grey(&file), wanted(n));
             }
@@ -2915,6 +2941,13 @@ mod tests {
         // A video whose sound is longer, and a file without a picture.
         let long = place.make("long.mkv", "-f lavfi -i color=lime:s=320x240:r=30:d=2 -f lavfi -i sine=d=9 -c:v libopenh264 -c:a aac");
         assert!(is(colour(&c.save_picture(&long, 8.5, &place.out()).unwrap(), 0.0), LIME));
+        // Then it is the last one. Also one that is seen for long in the middle of a file.
+        let last = counted(&place, "last.mp4", "-f lavfi -i sine=d=30 -map 0 -map 1 -c:v libopenh264 -b:v 8M -g 100 -c:a aac");
+        let hole = place.make("hole.mkv", "-f lavfi -i color=black:s=640x360:r=25:d=40,format=yuv420p,geq=lum=20+N/10:cb=128:cr=128,select='lt(n\\,50)+gt(n\\,900)' -fps_mode passthrough -c:v ffv1");
+        for (file, at, n) in [(&last, 4.5, 99.0), (&last, 29.9, 99.0), (&hole, 20.0, 2.0), (&hole, 35.9, 2.0), (&hole, 37.0, 46.0)] {
+            let saved = c.save_picture(file, at, &place.out()).unwrap_or_else(|e| panic!("{file:?} at {at}: {}", e.error));
+            assert!((grey(&saved) - wanted(n)).abs() < 2.5, "{file:?} at {at}: {} instead of {}", grey(&saved), wanted(n));
+        }
         let tone = place.make("tone.mp3", "-f lavfi -i sine=d=2");
         assert_eq!(c.save_picture(&tone, 1.0, &place.out()).unwrap_err().error, "There is no picture here.");
         assert_eq!(c.save_picture(&wide, 1.0, &place.0.join("gone")).unwrap_err().error, "The picture could not be saved in this folder.");

@@ -62,9 +62,12 @@ function showLight() {
 // Saves what is seen at this moment, with everything on top.
 async function saveMoviePicture() {
   stop()
-  const { parts, tops, at, size } = movie, { part, into, old, light, up } = lightNow()
-  const layer = (p, seconds, seen) => ({ ...p, moment: Math.max(0, Math.min(momentOf(p, seconds), lookOf(p).duration)), light: seen })
-  const layers = [layer(part, Math.min(into, Math.max(0, lengthOf(part) - 0.02)), light * up)]
+  const { parts, tops, size } = movie, { part, into, old, light, up } = lightNow()
+  // At the very end, what was seen last is still shown.
+  const at = Math.min(movie.at, lasting(parts) - 0.01)
+  // The same moment as on the screen. A part that is only sound is black.
+  const layer = (p, seconds, seen) => (lookOf(p).video ? { ...p, moment: seekTo(p, seconds), light: seen } : { start: 0, end: 1, moment: 0, light: seen })
+  const layers = [layer(part, Math.min(into, lengthOf(part) - 0.01), light * up)]
   if (old) layers.unshift(layer(old, lengthOf(old) + (runs(old) ? into : 0), 1))
   const name = (part.path ? part : parts.find((p) => p.path)).path
   $('moviePictureBtn').disabled = true

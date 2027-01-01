@@ -194,6 +194,7 @@ async function addToMovie(file) {
 const screens = [$('movieA'), $('movieB')]
 let front = 0
 let playing = false
+let settling = false // whether it was just stopped, and nothing else was shown since
 let ticked = 0
 
 function cue(el, part, at) {
@@ -215,6 +216,7 @@ function goesOn(next) {
 }
 
 function goTo(at) {
+  settling = false
   const total = lasting(movie.parts)
   movie.at = Math.min(Math.max(at, 0), total)
   let i = 0, begin = 0
@@ -250,9 +252,18 @@ function play() {
   requestAnimationFrame(tick)
 }
 function stop() {
+  settling = playing && !!movie && movie.at < lasting(movie.parts)
   playing = false
   for (const el of screens) el.pause()
   if (movie) showPlace()
+}
+// Once it stands still, the place becomes the picture that is shown. See SETTLE.
+function settle(el) {
+  if (!settling || playing || !movie || el !== screens[front]) return
+  const part = movie.parts[movie.now]
+  if (runs(part) && el.path === part.path && !el.seeking && !el.ended) {
+    goTo(beginOf(movie.now) + Math.min(Math.max(el.currentTime - part.start, 0) + SETTLE, lengthOf(part) - 0.01))
+  }
 }
 
 function tick() {
@@ -301,6 +312,7 @@ for (const el of screens) {
     showMovie()
     goTo(movie.at)
   }
+  el.addEventListener('pause', () => settle(el))
   el.addEventListener('error', () => { if (el.hasAttribute('src')) cannot() })
   // Only the sound of this video can be played.
   el.addEventListener('loadedmetadata', () => { if (movie && el.path && movie.looks[el.path].video && !el.videoWidth) cannot() })

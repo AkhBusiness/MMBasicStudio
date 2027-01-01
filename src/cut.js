@@ -107,7 +107,10 @@ function meetPart() {
 }
 
 // How far it can go without running into another part.
-const roomOf = (i) => [cut.parts[i - 1]?.end ?? 0, cut.parts[i + 1]?.start ?? cut.duration]
+function roomOf(i) {
+  const before = cut.parts[i - 1], after = cut.parts[i + 1]
+  return [before ? Math.max(before.start, before.end) : 0, after ? Math.min(after.start, after.end) : cut.duration]
+}
 
 // `go` shows the new place. That comes first, or the part at the old place would be marked from then on.
 function mark(which, at, go = false) {
@@ -170,9 +173,11 @@ $('cutDropBtn').addEventListener('click', () => {
 
 // From the start of the first part to the end of the last one. So it can be done again with another number.
 const MOST_PARTS = 100
+const SHORTEST_PART = 0.1
 function splitEqually() {
   const from = cut.parts[0].start, all = cut.parts.at(-1).end - from, text = $('equalValue').value
   let count, each
+  if (all <= 0) return sayCut('The end must be after the start.')
   if ($('equalKind').value === 'count') {
     count = Number(plainNumber(text))
     if (!Number.isInteger(count) || count < 2 || count > MOST_PARTS) return sayCut('Type a number from 2 to 100.')
@@ -185,6 +190,7 @@ function splitEqually() {
     if (count < 2) return sayCut('This time is too long for this file.')
     if (count > MOST_PARTS) return sayCut('This makes more than 100 parts. Type a longer time.')
   }
+  if (each < SHORTEST_PART) return sayCut('These parts would be too short.')
   const places = Array.from({ length: count + 1 }, (_, i) => (i === count ? from + all : from + i * each))
   setParts(places.slice(1).map((end, i) => ({ start: places[i], end })), 0)
   cutView.pause()
