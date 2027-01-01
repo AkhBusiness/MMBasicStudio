@@ -25,13 +25,15 @@ Convert, cut and merge video and audio files, on Windows. Free, in English and A
 - **Edit** the picture: rotate, flip and crop it, or change the speed
 - **Sound**: change the volume, make loudness even, remove the sound, replace it or add music
 - **Subtitles**: add a subtitle file to a video, burn it into the picture, or save the subtitles inside a video as a file
+- Everything you make **stays in the app until you save it**: change it more, convert it to another format, and then save it in your folder
+- Tells you when you close it with unsaved work
 - Copies without losing quality when the file allows it
 - Uses the graphics card (NVIDIA, Intel or AMD) to make MP4, MKV and MOV videos faster, when there is one that can
 - Keeps the list after closing, and tells you when everything is finished
 - Says when there is a new version. For that, it asks GitHub for the newest version number when it opens.
 - Light and dark theme
 
-Your own files are never changed. Every result is a new file.
+Your own files are never changed. Every result is a new file, and nothing is put in your folder before you save it.
 
 ## Installing
 

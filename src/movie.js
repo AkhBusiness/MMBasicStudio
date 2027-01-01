@@ -54,7 +54,7 @@ async function openMovie(parts, row, tops = []) {
   parts = parts.map((p) => ({ ...p, start: p.start ?? 0, end: p.end ?? looks[p.path].duration }))
   // A finished movie stays as it is. Changing it makes another one.
   zoom = 1
-  movie = { looks, songs, parts, tops, scale: 0, top: null, size: sizeOfMovie(parts, looks), now: 0, at: 0, wanted: now, own: row?.format, row: row && canStart(row) ? row : null, undo: [], redo: [] }
+  movie = { looks, songs, parts, tops, scale: 0, top: null, size: sizeOfMovie(parts, looks), now: 0, at: 0, wanted: now, own: row?.format, row: row && row.state !== 'done' ? row : null, undo: [], redo: [] }
   $('home').hidden = true
   $('movie').hidden = false
   sayMovie('')
@@ -92,10 +92,11 @@ function keepMovie() {
   if (!row) movie.row = setState(Object.assign(newFile(path), { movie: parts, tops, size, wanted: now, format: own }), 'stopped')
   else {
     Object.assign(row, { movie: parts, tops, size, path })
-    nameMovie(row)
+    nameFile(row)
     if (row.state !== 'stopped') setState(row, 'stopped')
     saveList()
   }
+  movie.row.touched = true
 }
 
 // ---- Changing the row of parts ----
@@ -440,7 +441,7 @@ function showPlace() {
 
 $('movieBtn').addEventListener('click', () => {
   say('')
-  openMovie(files.filter((f) => f.state === 'ready' && f.picked).map((f) => ({ path: f.path })))
+  openMovie(files.filter((f) => isUsable(f) && f.picked).map((f) => ({ path: fileOf(f) })))
 })
 $('movieBackBtn').addEventListener('click', closeMovie)
 $('moviePlayBtn').addEventListener('click', () => (playing ? stop() : play()))

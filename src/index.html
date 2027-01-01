@@ -28,6 +28,7 @@
     <button id="mergeBtn" type="button" data-icon="arrows-join" data-name="Merge"></button>
     <hr>
     <button id="convertBtn" class="primary">Convert</button>
+    <button id="saveFilesBtn" type="button" data-icon="device-floppy" data-name="Save in the folder"></button>
     <button id="stopBtn" type="button" data-icon="circle-x" data-name="Stop all"></button>
   </div>
   <div id="choices">
@@ -383,12 +384,15 @@
   <button id="folderBtn" type="button" data-icon="edit" data-name="Change the folder"></button>
   <span class="muted" data-t>Saving to</span> <span id="folder"></span>
 </footer>
+<dialog id="ask" aria-labelledby="askTitle"><h2 id="askTitle" class="say"></h2><div id="askText"></div><div id="askButtons"></div></dialog>
+<dialog id="busy"><p class="say" data-t>Saving in the folder...</p></dialog>
 <div id="tip" dir="auto" hidden></div>
 <script src="api.js"></script>
 <script src="strings.js"></script>
 <script src="app.js"></script>
 <script src="icons.js"></script>
 <script src="faces.js"></script>
+<script src="results.js"></script>
 <script src="viewer.js"></script>
 <script src="cut.js"></script>
 <script src="edit.js"></script>

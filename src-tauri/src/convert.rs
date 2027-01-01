@@ -1334,7 +1334,7 @@ impl Meter {
 }
 
 /// "name.mp4", or "name (2).mp4" when that is taken. Nothing is ever overwritten.
-fn free_name(folder: &Path, stem: &str, extension: &str) -> PathBuf {
+pub fn free_name(folder: &Path, stem: &str, extension: &str) -> PathBuf {
     let mut file = folder.join(format!("{stem}.{extension}"));
     let mut n = 2;
     while file.exists() {

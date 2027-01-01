@@ -9,7 +9,7 @@ function sayMerge(text) {
 function openMerge() {
   const now = wanted()
   if (!now) return
-  const opened = (merging = { files: files.filter((f) => f.state === 'ready' && f.picked).map((f) => ({ path: f.path })), wanted: now })
+  const opened = (merging = { files: files.filter((f) => isUsable(f) && f.picked).map((f) => ({ path: fileOf(f) })), wanted: now })
   $('home').hidden = true
   $('merge').hidden = false
   sayMerge('')

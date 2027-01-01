@@ -76,12 +76,16 @@ const dot = () => (language === 'ar' ? ' \u200f· ' : ' · ')
 
 // ---- The list ----
 
-// States: ready, waiting, active, done, failed, cancelled, and stopped: not finished when the app was closed
+// States: ready, waiting, active, done, failed, cancelled, and stopped: not finished when the app was closed.
+// When it is done, `out` is what was made, and `unsaved` whether it is only in the app. `base` is what it is converted
+// from when that is something made before, and `prev` what it was before it is converted again.
+const TOOLS = [['Cut', (file) => openCut(fileOf(file))], ['Edit', (file) => openEdit(fileOf(file), file.format)], ['Sound', (file) => openSound(fileOf(file), file.format)], ['Subtitles', (file) => openSubs(fileOf(file), file.format)]]
+const takeOff = (file) => removeFiles([file])
 const BUTTONS = {
-  ready: [['Cut', (file) => openCut(file.path)], ['Edit', (file) => openEdit(file.path, file.format)], ['Sound', (file) => openSound(file.path, file.format)], ['Subtitles', (file) => openSubs(file.path, file.format)], ['Remove', remove]],
-  waiting: [['Remove', remove]],
+  ready: [...TOOLS, ['Remove', takeOff]],
+  waiting: [['Cancel', cancel]],
   active: [['Cancel', cancel]],
-  done: [['Show in folder', show], ['Remove', remove]],
+  done: [['Remove', takeOff]],
   failed: [['Try again', retry], ['Remove', remove]],
   cancelled: [['Try again', retry], ['Remove', remove]],
   stopped: [['Start saving', retry], ['Remove', remove]]
@@ -91,7 +95,7 @@ function add(paths) {
   say('')
   for (const path of paths) {
     // A file that is still to be converted is not added twice.
-    if (files.some((f) => f.path === path && !isJob(f) && ['ready', 'waiting', 'active'].includes(f.state))) continue
+    if (files.some((f) => f.path === path && !isJob(f) && !f.out && ['ready', 'waiting', 'active'].includes(f.state))) continue
     setState(Object.assign(newFile(path), { picked: true }), 'ready')
   }
 }
@@ -130,24 +134,24 @@ const addSound = (path, mix, now) => addJob(path, { mix, wanted: now })
 const addSubtitles = (path, words, way, now) => addJob(path, { words, way, wanted: now })
 
 // "first.mp4 + 2" for a merge of three files. `now` is what was chosen for the new file.
-const addMerge = (paths, now) => nameMerge(addJob(paths[0], { merge: paths, wanted: now }))
-function nameMerge(file) {
-  file.label.textContent += ` + ${file.merge.length - 1}`
-  file.label.title = file.merge.join('\n')
-}
-
-function nameMovie(file) {
-  if (file.face && file.face.dataset.path !== file.path) {
-    file.face.remove()
-    file.face = null
-  }
-  file.label.textContent = file.path.split(/[\\/]/).pop()
-  file.label.title = [...new Set([...file.movie, ...(file.tops ?? [])].map((p) => p.path).filter(Boolean))].join('\n')
+const addMerge = (paths, now) => addJob(paths[0], { merge: paths, wanted: now })
+// Once something was made, the row is about that.
+function nameFile(file) {
+  const made = file.out, path = made ?? file.path
+  file.label.textContent = fileName(path) + (!made && file.merge ? ` + ${file.merge.length - 1}` : '')
+  file.label.title = made ? (file.unsaved ? fileName(made) : made) : file.merge ? file.merge.join('\n')
+    : file.movie ? [...new Set([...file.movie, ...(file.tops ?? [])].map((p) => p.path).filter(Boolean))].join('\n') : path
+  const icon = made && !isText(made) ? '' : file.movie ? 'movie' : file.merge ? 'arrows-join' : ''
+  if (file.face?.dataset.path === faceOf(file) && file.face.icon === icon) return
+  file.face?.remove()
+  file.face = makeFace(faceOf(file), icon)
+  file.face.icon = icon
+  file.box.after(file.face)
 }
 
 function describe(file) {
   if (file.movie) return [t('Movie'), describeState(file)].join(dot())
-  if (!file.part) return describeState(file)
+  if (!file.part || file.out) return describeState(file)
   // The marks keep "from - to" in this order in Arabic.
   return `\u2066${clock(file.part.start)} – ${clock(file.part.end)}\u2069${dot()}${describeState(file)}`
 }
@@ -162,12 +166,12 @@ function describeState(file) {
       const p = file.progress
       if (!p) return t('Starting...')
       return [
-        p.again ? t('Making it smaller') : file.movie ? t('Saving') : file.part ? t('Cutting') : file.merge ? t('Merging') : file.way === 'save' ? t('Saving subtitles') : file.fix || file.mix || file.words ? t('Saving changes') : t('Converting to {format}', { format }),
+        p.again ? t('Making it smaller') : file.base ? t('Converting to {format}', { format }) : file.movie ? t('Saving') : file.part ? t('Cutting') : file.merge ? t('Merging') : file.way === 'save' ? t('Saving subtitles') : file.fix || file.mix || file.words ? t('Saving changes') : t('Converting to {format}', { format }),
         p.percent !== null && `${Math.floor(p.percent)}%`,
         p.eta !== null && t('{time} left', { time: clock(p.eta) })
       ].filter(Boolean).join(dot())
     }
-    case 'done': return `${file.part || !format ? t('Saved') : t('Saved as {format}', { format })}${dot()}${t('{size} MB', { size: megabytes(file.bytes) })}`
+    case 'done': return `${t(file.unsaved ? 'Not saved yet' : 'Saved')}${dot()}${t('{size} MB', { size: megabytes(file.bytes) })}`
     case 'failed': return t(file.error)
     case 'cancelled': return t('Cancelled')
     // The format of a movie is in the menu beside this.
@@ -182,15 +186,15 @@ function setState(file, state) {
   file.progress = null
   file.bar.hidden = state !== 'active'
   file.bar.removeAttribute('value')
-  if (file.movie) nameMovie(file)
+  if (state !== 'stopped') file.touched = false
   showFile(file)
   showList()
   return file
 }
 
 // Something made on another screen already has its format.
-const canStart = (f) => ['ready', 'failed', 'cancelled', 'stopped'].includes(f.state)
-const canPickFormat = (f) => (!isJob(f) || f.movie) && canStart(f)
+const canStart = (f) => ['failed', 'cancelled', 'stopped'].includes(f.state) || isUsable(f)
+const canPickFormat = (f) => (!isJob(f) || f.movie || f.out) && canStart(f)
 
 function showFormat(file) {
   file.choice.hidden = !canPickFormat(file)
@@ -202,40 +206,45 @@ function showFormat(file) {
 }
 
 // What the buttons look like. Their names show when pointing at them.
-const BUTTON_ICONS = { Cut: 'scissors', Edit: 'crop', Sound: 'volume', Subtitles: 'badge-cc', Remove: 'x', Cancel: 'circle-x', 'Show in folder': 'folder-open', 'Try again': 'refresh', 'Start saving': 'player-play', Change: 'edit' }
+const BUTTON_ICONS = { Cut: 'scissors', Edit: 'crop', Sound: 'volume', Subtitles: 'badge-cc', Remove: 'x', Cancel: 'circle-x', 'Show in folder': 'folder-open', 'Try again': 'refresh', 'Start saving': 'player-play', Change: 'edit', Save: 'device-floppy' }
 
 function showFile(file) {
-  if (!file.face) {
-    file.face = makeFace(file.path, file.movie ? 'movie' : file.merge ? 'arrows-join' : '')
-    file.box.after(file.face)
-  }
+  nameFile(file)
   showFormat(file)
   file.box.disabled = isGoing(file)
   file.box.ariaLabel = t('Select this file')
   file.status.textContent = describe(file)
   file.status.classList.toggle('error', file.state === 'failed')
-  const buttons = file.movie && !isGoing(file) ? [['Change', (f) => openMovie(f.movie, f, f.tops)], ...BUTTONS[file.state]] : BUTTONS[file.state]
+  const buttons = [
+    ...(file.state !== 'done' ? [] : file.unsaved ? [['Save', (f) => saveFiles([f])]] : [['Show in folder', show]]),
+    ...(file.movie && !isGoing(file) ? [['Change', (f) => openMovie(f.movie, f, f.tops)]] : []),
+    ...(file.state === 'done' && isUsable(file) ? TOOLS : []),
+    ...BUTTONS[file.state]
+  ]
   file.actions.replaceChildren(...buttons.map(([label, action]) => {
     const b = iconButton(BUTTON_ICONS[label], label, () => action(file))
-    if (label === 'Remove') setName(b, label, 'Takes it off this list. Your files stay where they are.')
+    if (label === 'Remove') setName(b, label, file.unsaved ? 'Takes it off this list and deletes it, because it is not saved.' : 'Takes it off this list. Your files stay where they are.')
+    if (label === 'Save') setName(b, label, 'Save in the folder')
     b.disabled = !!file.stop
     return b
   }))
 }
 
-const isOver = (f) => f.state === 'done' || f.state === 'cancelled'
+// What is not saved yet is still needed.
+const isOver = (f) => (f.state === 'done' && !f.unsaved) || f.state === 'cancelled'
 const isGoing = (f) => f.state === 'waiting' || f.state === 'active'
 function showList() {
   $('files').hidden = !files.length
   $('drop').hidden = !!files.length
-  const ready = files.filter((f) => f.state === 'ready'), free = files.filter((f) => !isGoing(f)), picked = free.filter((f) => f.picked)
+  const usable = files.filter((f) => isUsable(f) && f.picked), free = files.filter((f) => !isGoing(f)), picked = free.filter((f) => f.picked)
   for (const f of files) f.box.checked = !!f.picked
   $('pickAll').disabled = !free.length
   $('pickAll').checked = !!free.length && picked.length === free.length
   $('pickAll').indeterminate = !!picked.length && picked.length < free.length
   $('dropBtn').disabled = !picked.length
-  $('movieBtn').disabled = !ready.some((f) => f.picked)
-  $('mergeBtn').disabled = ready.filter((f) => f.picked).length < 2
+  $('movieBtn').disabled = !usable.length
+  $('mergeBtn').disabled = usable.length < 2
+  $('saveFilesBtn').disabled = !picked.some(isUnsaved)
   const count = picked.filter(canStart).length
   $('convertBtn').textContent = t('Convert') + (count ? ` (${count})` : '')
   showChoices()
@@ -252,7 +261,11 @@ function remove(file) {
 }
 // Stopping takes a moment. work() then marks the file as cancelled.
 function cancel(file) {
-  if (file.state !== 'active') return setState(file, 'cancelled')
+  if (file.state !== 'active') {
+    const before = file.prev
+    if (before) Object.assign(file, before, { prev: null })
+    return setState(file, before ? 'done' : 'cancelled')
+  }
   file.stop = true
   showFile(file)
   window.api.cancel()
@@ -267,7 +280,7 @@ function retry(file) {
   work()
 }
 async function show(file) {
-  const r = await window.api.showFile(file.saved)
+  const r = await window.api.showFile(file.out)
   say(r.error ?? '')
 }
 
@@ -276,6 +289,11 @@ async function show(file) {
 let loaded = false
 let saving = false
 let changed = false
+
+const KEPT = ['path', 'movie', 'tops', 'size', 'part', 'merge', 'fix', 'mix', 'words', 'way', 'wanted', 'state', 'error', 'bytes', 'out', 'unsaved', 'base', 'prev', 'picked', 'format']
+// One after the other: an older list may never replace a newer one.
+let keeping = Promise.resolve()
+const keepNow = () => (keeping = keeping.then(() => (loaded ? window.api.saveList(files.map((f) => Object.fromEntries(KEPT.map((key) => [key, f[key]])))) : {})))
 
 async function saveList() {
   changed = true
@@ -286,8 +304,7 @@ async function saveList() {
     // Everything that is done in one go is on the list by then.
     await null
     changed = false
-    const r = await window.api.saveList(files.map(({ path, movie, tops, size, part, merge, fix, mix, words, way, wanted, state, error, bytes, saved, picked, format }) =>
-      ({ path, movie, tops, size, part, merge, fix, mix, words, way, wanted, state, error, bytes, saved, picked, format })))
+    const r = await keepNow()
     if (r.error) say(r.error)
     await new Promise((done) => setTimeout(done, 300))
   }
@@ -296,10 +313,24 @@ async function saveList() {
 
 // What was not finished does not go on by itself.
 async function loadList() {
-  for (const { state, ...known } of (await window.api.loadList()).value ?? []) {
-    if (typeof known.path !== 'string' || !BUTTONS[state] || (state === 'done' && known.saved === null)) continue
+  for (let { state, gone, saved, file: made, ...known } of (await window.api.loadList()).value ?? []) {
+    if (typeof known.path !== 'string' || !BUTTONS[state]) continue
+    // Until 1.0.0, what was made was always in the folder.
+    if (state === 'done') known.out ??= made
+    // It was being converted again. What it was before is still there.
+    if (isGoing({ state }) && known.prev) {
+      state = 'done'
+      Object.assign(known, known.prev)
+    }
+    known.prev = null
+    // It was saved, and then deleted or moved.
+    if (state === 'done' && gone && !known.unsaved) continue
+    if (state === 'done' && (gone || !known.out)) {
+      state = isJob(known) ? 'stopped' : 'ready'
+      known.out = known.base = null
+      known.unsaved = false
+    }
     const file = Object.assign(newFile(known.path), known)
-    if (file.merge) nameMerge(file)
     // What was still to be done is selected, so that one press of Convert goes on with it.
     file.picked ||= isGoing({ state }) || (state === 'ready' && file.picked === undefined)
     if (![...$('format').options].some((o) => o.value === file.format)) file.format = ''
@@ -315,20 +346,38 @@ async function work() {
   running = true
   const saved = [], failed = []
   let file
-  while ((file = files.find((f) => f.state === 'waiting'))) {
+  while (await savingNow, (file = files.find((f) => f.state === 'waiting'))) {
     setState(file, 'active')
     // The save folder may have been deleted or unplugged. The app then uses Videos, so show that.
     showFolder(await window.api.folder())
-    const r = file.stop ? { cancelled: true } : await (file.movie ? window.api.movie(file.movie, await readyTops(file), readySongs(file), file.wanted) : file.part ? window.api.cut(file.path, file.part) : file.merge ? window.api.merge(file.merge, file.wanted) : file.fix ? window.api.edit(file.path, file.fix, file.wanted) : file.mix ? window.api.sound(file.path, file.mix, file.wanted) : file.words ? window.api.subtitle(file.path, file.words, file.way, file.wanted) : window.api.convert(file.path, file.wanted))
+    const r = file.stop ? { cancelled: true } : await (file.base ? window.api.convert(file.base, file.wanted) : file.movie ? window.api.movie(file.movie, await readyTops(file), readySongs(file), file.wanted) : file.part ? window.api.cut(file.path, file.part) : file.merge ? window.api.merge(file.merge, file.wanted) : file.fix ? window.api.edit(file.path, file.fix, file.wanted) : file.mix ? window.api.sound(file.path, file.mix, file.wanted) : file.words ? window.api.subtitle(file.path, file.words, file.way, file.wanted) : window.api.convert(file.path, file.wanted))
     file.stop = false
-    if (r.cancelled) setState(file, 'cancelled')
+    const before = file.prev
+    file.prev = null
+    // What it was before is still there.
+    if (before && !r.value) {
+      Object.assign(file, before)
+      setState(file, 'done')
+      if (r.error && !r.cancelled) {
+        failed.push(file)
+        say(r.error)
+      }
+    } else if (r.cancelled) setState(file, 'cancelled')
     else if (r.error) {
       file.error = r.error
       failed.push(file)
       setState(file, 'failed')
     } else {
-      file.saved = r.value.id
+      const old = faceOf(file)
+      file.out = r.value.file
       file.bytes = r.value.bytes
+      file.unsaved = true
+      // Converted, it is still the same video.
+      if ((before || !isJob(file)) && !isText(file.out) && !knownPaths().has(old)) {
+        // From video to sound, or back to video, it looks different.
+        if (isVideo(file.wanted.format) !== looksOf.get(old)?.video) looksOf.delete(old)
+        keepFace(old, file.out)
+      }
       saved.push(file)
       setState(file, 'done')
     }
@@ -344,7 +393,7 @@ function tell(saved, failed) {
     return window.api.notify(t(saved.length ? 'Finished' : 'Not successful'), (saved[0] ?? failed[0]).label.textContent)
   }
   window.api.notify(t('All files are finished'), [
-    saved.length && t('{count} saved', { count: saved.length }),
+    saved.length && t('{count} finished', { count: saved.length }),
     failed.length && t('{count} not successful', { count: failed.length })
   ].filter(Boolean).join(dot()))
 }
@@ -365,7 +414,12 @@ $('convertBtn').addEventListener('click', () => {
   if (!chosen.length) return say(files.some(canStart) ? 'Select the files to convert first.' : 'Add files first.')
   if (!wanted()) return
   for (const file of chosen) {
-    if (!isJob(file) || file.movie) file.wanted = wanted(file.format)
+    if (!isJob(file) || file.movie || file.out) file.wanted = wanted(file.format)
+    if (file.state === 'done') {
+      file.prev = { out: file.out, bytes: file.bytes, unsaved: file.unsaved }
+      // A movie is made again from its parts, and a file is converted from the first one, so nothing gets worse each time.
+      if (isJob(file) && !file.movie) file.base ??= file.out
+    }
     setState(file, 'waiting')
   }
   work()
@@ -375,7 +429,7 @@ $('pickAll').addEventListener('change', () => {
   say('')
   showList()
 })
-$('dropBtn').addEventListener('click', () => files.filter((f) => f.picked && !isGoing(f)).forEach(remove))
+$('dropBtn').addEventListener('click', () => removeFiles(files.filter((f) => f.picked && !isGoing(f))))
 $('stopBtn').addEventListener('click', () => files.filter(isGoing).forEach(cancel))
 $('clearBtn').addEventListener('click', () => files.filter(isOver).forEach(remove))
 
@@ -470,10 +524,11 @@ for (const key of CHOICES) $(key).addEventListener('change', () => { showChoices
 $('fit').addEventListener('input', showChoices)
 
 async function start() {
-  const { language: known, version, hidden, ...rest } = (await window.api.settings()).value ?? {}
+  const { language: known, version, hidden, lasting: lasts, ...rest } = (await window.api.settings()).value ?? {}
   for (const key of CHOICES) if ([...$(key).options].some((o) => o.value === rest[key])) $(key).value = rest[key]
   for (const name of hidden?.split(',').filter(Boolean) ?? []) hiddenPanels.add(name)
   showPanels()
+  listStays = !!lasts
   // The first time, follow Windows.
   setLanguage(known ?? (navigator.language.startsWith('ar') ? 'ar' : 'en'))
   showFolder(await window.api.folder())

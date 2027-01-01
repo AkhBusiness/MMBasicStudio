@@ -55,6 +55,18 @@ body:not(.no-timeline) #movieLine { visibility: hidden; }
 .long:empty { display: none; }
 .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 
+/* ---- Questions ---- */
+dialog { max-width: 460px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); box-shadow: 0 10px 40px rgb(0 0 0 / .4); }
+dialog::backdrop { background: rgb(0 0 0 / .45); }
+dialog h2 { margin: 0 0 10px; font-size: 17px; }
+dialog p { margin: 0 0 8px; }
+#askButtons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+#askButtons button { height: 36px; padding: 0 14px; font-size: 14px; }
+/* Only seen when it takes a while, such as to another drive. */
+#busy, #busy::backdrop { animation: late .4s step-end; }
+#busy p { margin: 0; }
+@keyframes late { from { opacity: 0; } }
+
 /* ---- The list ---- */
 #pickRow { display: grid; place-items: center; width: 36px; height: 36px; margin: 0; border-radius: 6px; }
 #pickRow:hover { background: var(--hover); }

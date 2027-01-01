@@ -1,13 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod convert;
+mod results;
 mod steady;
 
 use convert::{Converter, Details, Failure, Fix, Layer, Line, Mix, Part, Piece, Progress, Song, Top, Wanted, Way, Words};
 use pmm_common::{settings::Settings, store::Store};
+use results::Results;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::PathBuf, sync::Mutex};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 use tauri::{ipc::Response, AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -17,13 +24,14 @@ struct Shared {
     converter: Converter,
     settings: Settings,
     store: Store,
-    /// The files made, also those from the last time that are still on the list. The page knows them by their place in this list.
-    saved: Mutex<Vec<PathBuf>>,
+    results: Results,
+    /// When the window was asked to close, until the page answers.
+    closing: Mutex<Option<Instant>>,
 }
 
 #[derive(Serialize)]
-struct Saved {
-    id: usize,
+struct Made {
+    file: PathBuf,
     bytes: u64,
 }
 
@@ -68,9 +76,8 @@ fn choose_subtitles(window: tauri::WebviewWindow) -> Option<PathBuf> {
 }
 
 #[tauri::command(async)]
-fn convert(file: PathBuf, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
-    let folder = save_folder(&app, &shared);
-    keep(shared.converter.convert(&file, &wanted, &folder, tell(&app))?, &shared)
+fn convert(file: PathBuf, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Made, Failure> {
+    make(&shared, |folder| shared.converter.convert(&file, &wanted, folder, tell(&app)))
 }
 
 /// A part to cut out. When several are saved at once, they are numbered.
@@ -91,27 +98,23 @@ impl Numbered {
 }
 
 #[tauri::command(async)]
-fn cut(file: PathBuf, part: Numbered, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
-    let folder = save_folder(&app, &shared);
-    keep(shared.converter.cut(&file, &part.part, &part.name(), &folder, tell(&app))?, &shared)
+fn cut(file: PathBuf, part: Numbered, app: AppHandle, shared: State<Shared>) -> Result<Made, Failure> {
+    make(&shared, |folder| shared.converter.cut(&file, &part.part, &part.name(), folder, tell(&app)))
 }
 
 #[tauri::command(async)]
-fn edit(file: PathBuf, fix: Fix, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
-    let folder = save_folder(&app, &shared);
-    keep(shared.converter.edit(&file, fix, &wanted, &folder, tell(&app))?, &shared)
+fn edit(file: PathBuf, fix: Fix, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Made, Failure> {
+    make(&shared, |folder| shared.converter.edit(&file, fix, &wanted, folder, tell(&app)))
 }
 
 #[tauri::command(async)]
-fn sound(file: PathBuf, mix: Mix, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
-    let folder = save_folder(&app, &shared);
-    keep(shared.converter.sound(&file, &mix, &wanted, &folder, tell(&app))?, &shared)
+fn sound(file: PathBuf, mix: Mix, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Made, Failure> {
+    make(&shared, |folder| shared.converter.sound(&file, &mix, &wanted, folder, tell(&app)))
 }
 
 #[tauri::command(async)]
-fn subtitle(file: PathBuf, words: Words, way: Way, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
-    let folder = save_folder(&app, &shared);
-    keep(shared.converter.subtitle(&file, &words, way, &wanted, &folder, tell(&app))?, &shared)
+fn subtitle(file: PathBuf, words: Words, way: Way, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Made, Failure> {
+    make(&shared, |folder| shared.converter.subtitle(&file, &words, way, &wanted, folder, tell(&app)))
 }
 
 /// What is said in a subtitle file or track, to show it over the video.
@@ -121,15 +124,13 @@ fn lines(file: PathBuf, words: Words, shared: State<Shared>) -> Result<Vec<Line>
 }
 
 #[tauri::command(async)]
-fn merge(files: Vec<PathBuf>, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
-    let folder = save_folder(&app, &shared);
-    keep(shared.converter.merge(&files, &wanted, &folder, tell(&app))?, &shared)
+fn merge(files: Vec<PathBuf>, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Made, Failure> {
+    make(&shared, |folder| shared.converter.merge(&files, &wanted, folder, tell(&app)))
 }
 
 #[tauri::command(async)]
-fn movie(parts: Vec<Piece>, tops: Vec<Top>, songs: Vec<Song>, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
-    let folder = save_folder(&app, &shared);
-    keep(shared.converter.movie(&parts, &tops, &songs, &wanted, &folder, tell(&app))?, &shared)
+fn movie(parts: Vec<Piece>, tops: Vec<Top>, songs: Vec<Song>, wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Made, Failure> {
+    make(&shared, |folder| shared.converter.movie(&parts, &tops, &songs, &wanted, folder, tell(&app)))
 }
 
 fn tell(app: &AppHandle) -> impl FnMut(Progress) + '_ {
@@ -138,11 +139,22 @@ fn tell(app: &AppHandle) -> impl FnMut(Progress) + '_ {
     }
 }
 
-fn keep(made: PathBuf, shared: &Shared) -> Result<Saved, Failure> {
-    let bytes = made.metadata().map_or(0, |m| m.len());
-    let mut saved = shared.saved.lock().unwrap();
-    saved.push(made);
-    Ok(Saved { id: saved.len() - 1, bytes })
+/// Makes something that stays in the app until it is saved.
+fn make(shared: &Shared, work: impl FnOnce(&Path) -> Result<PathBuf, Failure>) -> Result<Made, Failure> {
+    let folder = shared.results.room()?;
+    match work(&folder) {
+        Ok(file) => Ok(Made { bytes: file.metadata().map_or(0, |m| m.len()), file }),
+        Err(e) => {
+            shared.results.give_back(&folder);
+            Err(e)
+        }
+    }
+}
+
+/// Puts something that was made in the user's folder, and says where it is.
+#[tauri::command(async)]
+fn save_result(file: PathBuf, stay: bool, app: AppHandle, shared: State<Shared>) -> Result<PathBuf, Failure> {
+    shared.results.save(&file, stay, &save_folder(&app, &shared))
 }
 
 /// Looks at a file for the screens that play it, and lets the page play it.
@@ -213,34 +225,21 @@ fn open_folder(app: AppHandle, shared: State<Shared>) -> Result<(), Failure> {
 }
 
 #[tauri::command(async)]
-fn show_file(id: usize, app: AppHandle, shared: State<Shared>) -> Result<(), Failure> {
-    let file = shared.saved.lock().unwrap().get(id).cloned().filter(|f| f.exists());
-    let file = file.ok_or_else(|| Failure::new("The file was deleted or moved."))?;
+fn show_file(file: PathBuf, app: AppHandle) -> Result<(), Failure> {
+    if !file.exists() {
+        return Err(Failure::new("The file was deleted or moved."));
+    }
     app.opener().reveal_item_in_dir(file).map_err(|_| Failure::new("Could not open the folder."))
-}
-
-/// The page knows the files made only by number, so their paths are added here and taken out again on loading.
-fn with_paths(items: &mut [Value], saved: &[PathBuf]) {
-    for item in items {
-        if let Some(file) = item["saved"].as_u64().and_then(|id| saved.get(id as usize)) {
-            item["file"] = json!(file);
-        }
-    }
-}
-
-fn with_numbers(items: &mut [Value], saved: &mut Vec<PathBuf>) {
-    for item in items {
-        let file = item["file"].take();
-        item["saved"] = file.as_str().map_or(Value::Null, |_| json!(saved.len()));
-        saved.extend(file.as_str().map(PathBuf::from));
-    }
 }
 
 #[tauri::command(async)]
 fn save_list(mut items: Vec<Value>, shared: State<Shared>) -> Result<(), Failure> {
     items.retain(Value::is_object);
-    with_paths(&mut items, &shared.saved.lock().unwrap());
-    shared.store.save(&Value::Array(items)).map_err(|_| Failure::new("Could not save the list."))
+    let items = Value::Array(items);
+    shared.store.save(&items).map_err(|_| Failure::new("Could not save the list."))?;
+    // Only once the list is safe.
+    shared.results.tidy(&items);
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -250,8 +249,19 @@ fn load_list(shared: State<Shared>) -> Vec<Value> {
         _ => vec![],
     };
     items.retain(Value::is_object);
-    with_numbers(&mut items, &mut shared.saved.lock().unwrap());
+    shared.results.check(&mut items);
     items
+}
+
+/// The page was asked whether the window can close, and is on it.
+#[tauri::command]
+fn closing_seen(shared: State<Shared>) {
+    *shared.closing.lock().unwrap() = None;
+}
+
+#[tauri::command]
+fn close_window(window: tauri::WebviewWindow) {
+    let _ = window.destroy();
 }
 
 /// A Windows notification. Clicking it brings the window forward.
@@ -281,6 +291,7 @@ const CHOICES: [&str; 6] = ["language", "format", "quality", "height", "sound", 
 fn settings(app: AppHandle, shared: State<Shared>) -> HashMap<&'static str, String> {
     let mut all: HashMap<_, _> = CHOICES.iter().filter_map(|key| Some((*key, shared.settings.get(key)?))).collect();
     all.insert("version", app.package_info().version.to_string());
+    all.insert("lasting", if shared.results.lasting { "yes" } else { "" }.into());
     all
 }
 
@@ -310,18 +321,32 @@ fn main() {
                 converter: Converter::new(tools),
                 settings: Settings::new("MMBasicStudio"),
                 store: Store::new("MMBasicStudio", "list"),
-                saved: Mutex::default(),
+                results: Results::new("MMBasicStudio"),
+                closing: Mutex::default(),
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             choose_files, choose_sound, choose_picture, picture, choose_subtitles, convert, cut, edit, sound, subtitle, lines, merge, movie, details, still, save_picture, save_movie_picture, cancel, folder, choose_folder, open_folder, show_file, settings, set_setting,
-            save_list, load_list, notify, open_release
+            save_result, save_list, load_list, closing_seen, close_window, notify, open_release
         ])
         .on_window_event(|window, event| {
-            // Do not leave a conversion running after the window is gone.
-            if let tauri::WindowEvent::Destroyed = event {
-                window.state::<Shared>().converter.close();
+            let shared = window.state::<Shared>();
+            match event {
+                // The page first looks whether there is unsaved work. If it does not answer, closing again works.
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let mut closing = shared.closing.lock().unwrap();
+                    if closing.is_none_or(|asked| asked.elapsed() < Duration::from_secs(3)) && window.emit("closing", ()).is_ok() {
+                        closing.get_or_insert_with(Instant::now);
+                        api.prevent_close();
+                    }
+                }
+                // Do not leave a conversion running after the window is gone.
+                tauri::WindowEvent::Destroyed => {
+                    shared.converter.close();
+                    shared.results.close();
+                }
+                _ => {}
             }
         })
         .run(context)
@@ -338,16 +363,5 @@ mod tests {
         assert_eq!(name(json!({ "start": 1, "end": 2 })), "cut");
         assert_eq!(name(json!({ "start": 1, "end": 2, "number": 3, "of": 4 })), "part 3");
         assert_eq!(name(json!({ "start": 1, "end": 2, "number": 3, "of": 12 })), "part 03");
-    }
-
-    #[test]
-    fn files_made_are_found_again() {
-        let mut items = vec![json!({ "path": "a", "saved": 1 }), json!({ "path": "b" }), json!({ "path": "c", "saved": 9 })];
-        with_paths(&mut items, &["x".into(), "y ي".into()]);
-        let mut saved = vec!["other".into()];
-        with_numbers(&mut items, &mut saved);
-        assert_eq!(items[0]["saved"], 1);
-        assert_eq!((&items[1]["saved"], &items[2]["saved"]), (&Value::Null, &Value::Null));
-        assert_eq!(saved, [PathBuf::from("other"), "y ي".into()]);
     }
 }

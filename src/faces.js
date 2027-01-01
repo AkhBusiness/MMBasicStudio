@@ -7,7 +7,7 @@ const fileName = (path) => path.split(/[\\/]/).pop()
 
 // Every video that is on the list or in the movie.
 function knownPaths() {
-  const paths = files.flatMap((f) => [f.path, ...(f.merge ?? []), ...(f.movie ?? []).map((p) => p.path), ...(f.tops ?? []).filter((top) => top.kind === 'video').map((top) => top.path)])
+  const paths = files.flatMap((f) => [faceOf(f), ...(f.merge ?? []), ...(f.movie ?? []).map((p) => p.path), ...(f.tops ?? []).filter((top) => top.kind === 'video').map((top) => top.path)])
   return new Set([...paths, ...Object.keys(movie?.looks ?? {})].filter(Boolean))
 }
 // A video keeps its number as long as it is there.
