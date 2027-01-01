@@ -1885,7 +1885,7 @@ dependencies = [
 
 [[package]]
 name = "mmbasicstudio"
-version = "0.16.1"
+version = "1.0.0"
 dependencies = [
  "pmm-common",
  "serde",

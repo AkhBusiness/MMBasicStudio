@@ -4,7 +4,7 @@
 
 Convert, cut and merge video and audio files, on Windows. Free, in English and Arabic.
 
-There is no public release yet. What is planned is in the [roadmap](ROADMAP.md).
+**[Download MMBasicStudio](https://github.com/AkhBusiness/MMBasicStudio/releases/latest)**: take the file named `MMBasicStudio-Setup-….exe` (about 50 MB).
 
 ## What it does
 
@@ -35,12 +35,12 @@ Your own files are never changed. Every result is a new file.
 
 ## Installing
 
-Run `MMBasicStudio-Setup-….exe` (about 50 MB). MMBasicStudio needs Windows 10 or 11 (64-bit) and no administrator password.
-
 Windows may show **"Windows protected your PC"**. It does that for every app it doesn't know yet, and MMBasicStudio has no paid certificate that tells Windows who made it. To go on:
 
 1. Click **More info**.
 2. Click **Run anyway**.
+
+Only do this with a setup you downloaded from this page. MMBasicStudio needs Windows 10 or 11 (64-bit) and no administrator password.
 
 To update, run the new setup over the old one. Your settings stay.
 
