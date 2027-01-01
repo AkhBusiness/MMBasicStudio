@@ -3,9 +3,9 @@
 mod convert;
 mod steady;
 
-use convert::{Converter, Details, Failure, Fix, Line, Mix, Part, Piece, Progress, Song, Top, Wanted, Way, Words};
+use convert::{Converter, Details, Failure, Fix, Layer, Line, Mix, Part, Piece, Progress, Song, Top, Wanted, Way, Words};
 use pmm_common::{settings::Settings, store::Store};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 use tauri::{ipc::Response, AppHandle, Emitter, Manager, State};
@@ -73,10 +73,27 @@ fn convert(file: PathBuf, wanted: Wanted, app: AppHandle, shared: State<Shared>)
     keep(shared.converter.convert(&file, &wanted, &folder, tell(&app))?, &shared)
 }
 
+/// A part to cut out. When several are saved at once, they are numbered.
+#[derive(Deserialize)]
+struct Numbered {
+    #[serde(flatten)]
+    part: Part,
+    number: Option<usize>,
+    of: Option<usize>,
+}
+
+impl Numbered {
+    /// "part 03" when there are 12, so that they stay in order in a folder.
+    fn name(&self) -> String {
+        let digits = self.of.unwrap_or(1).to_string().len();
+        self.number.map_or("cut".into(), |n| format!("part {n:0digits$}"))
+    }
+}
+
 #[tauri::command(async)]
-fn cut(file: PathBuf, part: Part, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
+fn cut(file: PathBuf, part: Numbered, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
     let folder = save_folder(&app, &shared);
-    keep(shared.converter.cut(&file, &part, &folder, tell(&app))?, &shared)
+    keep(shared.converter.cut(&file, &part.part, &part.name(), &folder, tell(&app))?, &shared)
 }
 
 #[tauri::command(async)]
@@ -148,6 +165,21 @@ fn picture(file: PathBuf, app: AppHandle, shared: State<Shared>) -> Result<(f64,
 #[tauri::command(async)]
 fn still(file: PathBuf, at: f64, shared: State<Shared>) -> Result<Response, Failure> {
     shared.converter.still(&file, at).map(Response::new)
+}
+
+fn name_of(file: &std::path::Path) -> String {
+    file.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// Saves the picture at a moment of a video, and says how the new file is called.
+#[tauri::command(async)]
+fn save_picture(file: PathBuf, at: f64, app: AppHandle, shared: State<Shared>) -> Result<String, Failure> {
+    shared.converter.save_picture(&file, at, &save_folder(&app, &shared)).map(|f| name_of(&f))
+}
+
+#[tauri::command(async)]
+fn save_movie_picture(layers: Vec<Layer>, tops: Vec<Top>, size: (u32, u32), name: PathBuf, app: AppHandle, shared: State<Shared>) -> Result<String, Failure> {
+    shared.converter.save_movie_picture(&layers, &tops, size, &name, &save_folder(&app, &shared)).map(|f| name_of(&f))
 }
 
 #[tauri::command(async)]
@@ -262,6 +294,13 @@ fn set_setting(key: String, value: String, shared: State<Shared>) -> Result<(), 
 }
 
 fn main() {
+    let mut context = tauri::generate_context!();
+    // Tests set this, so that the window does not jump in front of someone who is using the computer.
+    if std::env::var_os("MMBASICSTUDIO_QUIET").is_some() {
+        for window in &mut context.config_mut().app.windows {
+            window.focus = false;
+        }
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -276,7 +315,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            choose_files, choose_sound, choose_picture, picture, choose_subtitles, convert, cut, edit, sound, subtitle, lines, merge, movie, details, still, cancel, folder, choose_folder, open_folder, show_file, settings, set_setting,
+            choose_files, choose_sound, choose_picture, picture, choose_subtitles, convert, cut, edit, sound, subtitle, lines, merge, movie, details, still, save_picture, save_movie_picture, cancel, folder, choose_folder, open_folder, show_file, settings, set_setting,
             save_list, load_list, notify, open_release
         ])
         .on_window_event(|window, event| {
@@ -285,13 +324,21 @@ fn main() {
                 window.state::<Shared>().converter.close();
             }
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("MMBasicStudio could not start");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parts_are_numbered_in_order() {
+        let name = |json: Value| serde_json::from_value::<Numbered>(json).unwrap().name();
+        assert_eq!(name(json!({ "start": 1, "end": 2 })), "cut");
+        assert_eq!(name(json!({ "start": 1, "end": 2, "number": 3, "of": 4 })), "part 3");
+        assert_eq!(name(json!({ "start": 1, "end": 2, "number": 3, "of": 12 })), "part 03");
+    }
 
     #[test]
     fn files_made_are_found_again() {

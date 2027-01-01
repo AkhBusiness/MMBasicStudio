@@ -29,7 +29,8 @@ function partsBetween(parts, from, to) {
   return out
 }
 
-function sayMovie(text) {
+function sayMovie(text, good = false) {
+  $('movieMessage').classList.toggle('error', !good)
   $('movieMessage').textContent = t(($('movieMessage').dataset.text = text))
   $('movieMessage').hidden = !text
 }
@@ -392,7 +393,7 @@ function showMovie() {
   $('movieNote').textContent = t('Some of these videos cannot be played here, so you see still pictures without sound. They are saved normally.')
   $('movieSaveBtn').tip = t('It will be saved as {format}. You can change this on the main screen.', { format: nameOf(now.format) })
   $('movieSeek').max = lasting(parts)
-  if ($('movieMessage').dataset.text) sayMovie($('movieMessage').dataset.text)
+  if ($('movieMessage').dataset.text) sayMovie($('movieMessage').dataset.text, !$('movieMessage').classList.contains('error'))
   drawPictures()
   showTops()
   showPlace()

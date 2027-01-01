@@ -242,6 +242,8 @@
     <button id="addTitleBtn" type="button" data-icon="square-letter-t" data-name="Add a title screen"></button>
     <button id="addSongBtn" type="button" data-icon="music" data-name="Add a sound"></button>
     <hr>
+    <button id="moviePictureBtn" type="button" data-icon="camera" data-name="Save this picture"></button>
+    <hr>
     <button id="zoomOutBtn" type="button" data-icon="zoom-out" data-name="Zoom out"></button>
     <button id="zoomInBtn" type="button" data-icon="zoom-in" data-name="Zoom in"></button>
     <hr>
@@ -268,7 +270,7 @@
             <button id="reverseBtn" type="button" data-icon="player-track-prev" data-name="Play backwards"></button>
             <button id="steadyBtn" type="button" data-icon="hand-stop" data-name="Less shaking"></button>
             <button id="cleanBtn" type="button" data-icon="sparkles" data-name="Less picture noise"></button>
-            <button id="resetBtn" type="button" data-icon="restore" data-name="Original colors"></button>
+            <button id="plainBtn" type="button" data-icon="restore" data-name="Original colors"></button>
           </div>
           <p id="partNote" class="muted" hidden></p>
           <div id="partColors">
@@ -336,7 +338,15 @@
   <div class="top">
     <button id="backBtn" type="button" data-icon="arrow-left" data-name="Back"></button>
     <hr>
-    <button id="saveBtn" type="button" class="primary" data-t>Save the part</button>
+    <span id="cutTools">
+      <button id="cutSplitBtn" type="button" data-icon="scissors" data-name="Split here"></button>
+      <button id="cutAddBtn" type="button" data-icon="plus" data-name="Add a part here"></button>
+      <button id="cutDropBtn" type="button" data-icon="trash" data-name="Leave out"></button>
+      <hr>
+      <button id="cutPictureBtn" type="button" data-icon="camera" data-name="Save this picture"></button>
+      <hr>
+    </span>
+    <button id="saveBtn" type="button" class="primary"></button>
     <span id="length" class="time"></span>
   </div>
   <div class="work">
@@ -345,6 +355,12 @@
       <div class="row" dir="ltr"><button id="fromBtn" type="button" data-icon="arrow-bar-to-left" data-name="Start here"></button><input id="from" type="text" autocomplete="off"></div>
       <label for="to" data-t>End</label>
       <div class="row" dir="ltr"><button id="toBtn" type="button" data-icon="arrow-bar-to-right" data-name="End here"></button><input id="to" type="text" autocomplete="off"></div>
+      <section id="equalPanel">
+        <label for="equalKind" data-t>Equal parts</label>
+        <select id="equalKind"><option value="count" data-t>Number of parts</option><option value="length" data-t>Length of each part</option></select>
+        <div class="row" dir="ltr"><button id="equalBtn" type="button" data-icon="layout-columns" data-name="Split into equal parts"></button><input id="equalValue" type="text" value="2" autocomplete="off" data-t-aria="Equal parts"></div>
+      </section>
+      <div id="cutParts" dir="ltr" role="group" data-t-aria="Parts to save" hidden></div>
       <div id="placeRow" hidden>
     <label class="pick"><input type="radio" name="place" value="push" checked> <span data-t>Put it in here. What comes after it moves later.</span></label>
     <label class="pick"><input type="radio" name="place" value="cover"> <span data-t>Cover what is there. What comes after it stays in its place.</span></label>
@@ -356,7 +372,7 @@
       <div class="playing">
         <button id="playBtn" type="button" data-icon="player-play" data-name="Play"></button><button id="playPartBtn" type="button" data-icon="clock-play" data-name="Play the part"></button>
         <span id="now" class="time"></span>
-        <div class="line"><div class="track"><div id="marked"></div></div><input id="seek" class="seek" type="range" min="0" step="0.05" data-t-aria="Position"></div>
+        <div class="line"><div id="marked" class="track"></div><input id="seek" class="seek" type="range" min="0" step="0.05" data-t-aria="Position"></div>
       </div>
       <p id="cutMessage" class="error say" role="status" hidden></p>
     </div>

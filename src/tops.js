@@ -368,7 +368,7 @@ function showTopPanel() {
   const top = chosenTop(), { size } = movie
   $('partPanel').hidden = !!top
   $('topPanel').hidden = !top
-  for (const id of ['addTextBtn', 'addPictureBtn', 'addSmallBtn', 'addTitleBtn']) $(id).disabled = !size
+  for (const id of ['addTextBtn', 'addPictureBtn', 'addSmallBtn', 'addTitleBtn', 'moviePictureBtn']) $(id).disabled = !size
   if (!top) return
   const { min, max } = TOPS[top.kind], [from, to] = timeOfTop(top, lasting(movie.parts))
   setIcon($('topIcon'), TOP_ICONS[top.kind])

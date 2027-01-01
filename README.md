@@ -13,6 +13,8 @@ There is no public release yet. What is planned is in the [roadmap](ROADMAP.md).
 - Make smaller MP4 files with H.265
 - Choose the quality and the picture size, or make the file fit in a size you type
 - **Cut** a part out of a video or audio file: play it, mark the start and the end, save
+- Cut several parts at once, or split a file into equal parts: by number, or by length such as 0:30 each. Every part becomes its own file.
+- **Save a picture** from a video or a movie, in full size
 - **Merge** several files into one, in the order you choose, even when they are of different kinds
 - **Make a movie** from parts of several videos: split them, put one inside another, change the order, watch the result and save it once
 - **On top** of a movie: put a small video or a logo in a corner, write text, and add title screens

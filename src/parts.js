@@ -30,15 +30,20 @@ const isUnseen = (part) => lookOf(part).video && !lookOf(part).plays
 const filterOf = ({ bright = 0, contrast = 0, color = 0 }) => (bright || contrast || color
   ? `brightness(${1 + bright / 150}) contrast(${1 + contrast / 150}) saturate(${1 + color / 100})` : '')
 
-// Colors, fades and how loud it is at the moment that is shown.
-function showLight() {
+// How much of this part is seen at this moment: `light` is less near black, and `up` while it comes up over `old`.
+function lightNow() {
   const { parts, now, at } = movie, part = parts[now], into = at - beginOf(now), old = fadingOut()
   const lasts = fadeOf(now), next = parts[now + 1], share = (a, b) => Math.min(Math.max(a / b, 0), 1)
   let light = 1
   if (part.fade && !now) light = share(into, lasts)
   else if (part.fade?.black) light = share(into, lasts / 2)
   if (next?.fade?.black) light = Math.min(light, share(lengthOf(part) - into, fadeOf(now + 1) / 2))
-  const up = old && !isUnseen(old) ? share(into, lasts) : 1
+  return { part, into, old, light, up: old ? share(into, lasts) : 1 }
+}
+
+// Colors, fades and how loud it is at the moment that is shown.
+function showLight() {
+  const now = lightNow(), { part, old, light } = now, up = old && isUnseen(old) ? 1 : now.up
   const el = screens[front], other = screens[1 - front]
   for (const view of [el, $('movieStill')]) {
     view.style.filter = filterOf(part)
@@ -53,6 +58,23 @@ function showLight() {
   other.style.opacity = old && part.black ? 1 - up : 1
   other.volume = old ? 1 - up : 1
 }
+
+// Saves what is seen at this moment, with everything on top.
+async function saveMoviePicture() {
+  stop()
+  const { parts, tops, at, size } = movie, { part, into, old, light, up } = lightNow()
+  const layer = (p, seconds, seen) => ({ ...p, moment: Math.max(0, Math.min(momentOf(p, seconds), lookOf(p).duration)), light: seen })
+  const layers = [layer(part, Math.min(into, Math.max(0, lengthOf(part) - 0.02)), light * up)]
+  if (old) layers.unshift(layer(old, lengthOf(old) + (runs(old) ? into : 0), 1))
+  const name = (part.path ? part : parts.find((p) => p.path)).path
+  $('moviePictureBtn').disabled = true
+  const seen = (await readyTops({ movie: parts, tops, size })).filter((top) => at >= top.from - 0.001 && at < top.to)
+    .map((top) => (top.start === null ? top : { ...top, start: top.start + at - top.from }))
+  const r = await window.api.saveMoviePicture(layers, seen, size, name)
+  $('moviePictureBtn').disabled = false
+  if (movie) sayMovie(r.error ?? t('Saved: {name}', { name: r.value }), !r.error)
+}
+$('moviePictureBtn').addEventListener('click', saveMoviePicture)
 
 // ---- Changing it ----
 
@@ -98,8 +120,8 @@ function showPart() {
   $('partTimes').textContent = isCounted(part) ? '' : timesOf(part)
   $('freezeBtn').hidden = !seen || frozen
   $('partColors').hidden = !seen
-  $('resetBtn').hidden = !seen
-  $('resetBtn').disabled = !filterOf(part)
+  $('plainBtn').hidden = !seen
+  $('plainBtn').disabled = !filterOf(part)
   for (const [id, name] of Object.entries(SLIDERS)) {
     $(id).value = part[name] ?? 0
     $(`${id}Value`).textContent = part[name] ?? 0
@@ -126,7 +148,7 @@ for (const [id, name] of Object.entries(SLIDERS)) {
   $(id).addEventListener('input', () => editPart({ [name]: Number($(id).value) }, `part ${name}`))
   $(id).addEventListener('change', stepDone)
 }
-$('resetBtn').addEventListener('click', () => editPart({ bright: 0, contrast: 0, color: 0 }))
+$('plainBtn').addEventListener('click', () => editPart({ bright: 0, contrast: 0, color: 0 }))
 $('reverseBtn').addEventListener('click', () => remakePart({ reverse: !movie.parts[movie.now].reverse }))
 for (const id of ['steadyBtn', 'cleanBtn']) $(id).addEventListener('click', () => editPart({ [SWITCHES[id]]: !movie.parts[movie.now][SWITCHES[id]] }))
 $('freezeBtn').addEventListener('click', freeze)

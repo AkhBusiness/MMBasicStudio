@@ -20,8 +20,8 @@ A simple app to convert, cut and merge video and audio. Fixes in between raise t
 | 0.13.0 | New look: icons, a number, color and picture for every video, a timeline to drag on, a View menu | Done |
 | 0.14.0 | Sound in the movie: choose when it starts and ends, fade in and out, several sounds | Done |
 | 0.15.0 | Look: brightness, contrast, color, fades between parts, reverse, freeze, less shaking and noise | Done |
-| 0.16.0 | Small tools: save a picture from a video, cut several parts at once, split into equal parts | Next |
-| 1.0.0 | First public release, once all of the above work | Planned |
+| 0.16.0 | Small tools: save a picture from a video, cut several parts at once, split into equal parts | Done |
+| 1.0.0 | First public release, once all of the above work | Next |
 
 ## Compared with Format Factory
 
