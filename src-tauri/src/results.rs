@@ -121,7 +121,7 @@ impl Results {
         let mut named = vec![];
         for item in items.iter_mut() {
             texts(item, &mut named);
-            // Until 1.0.0 it was called "file".
+            // Until 0.17.0 it was called "file".
             let made = item["out"].as_str().or(item["file"].as_str());
             if item["state"] == "done" && !made.is_some_and(|f| Path::new(f).is_file()) {
                 item["gone"] = json!(true);

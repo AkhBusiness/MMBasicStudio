@@ -315,7 +315,7 @@ async function saveList() {
 async function loadList() {
   for (let { state, gone, saved, file: made, ...known } of (await window.api.loadList()).value ?? []) {
     if (typeof known.path !== 'string' || !BUTTONS[state]) continue
-    // Until 1.0.0, what was made was always in the folder.
+    // Until 0.17.0, what was made was always in the folder.
     if (state === 'done') known.out ??= made
     // It was being converted again. What it was before is still there.
     if (isGoing({ state }) && known.prev) {
